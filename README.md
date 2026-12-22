@@ -4,7 +4,7 @@
 [Perigree](https://github.com/courier-iot/Perigree). It's an app of its own and installs next to the
 original. When it can do everything the original can, the S goes away.
 
-**What it does now (v0.1.0)**
+**What it does now (v0.1.1)**
 
 - Front page with regular picks from your listening, lists that make themselves, and pinned songs
 - Library with songs, albums, artists, folders and lists, a search, three orders and letters to jump to
@@ -12,6 +12,7 @@ original. When it can do everything the original can, the S goes away.
   down to close; tap twice to pause, and hold for the queue
 - Random rotation of 150 songs, shuffle, repeat, and a queue that you can change and that is kept
 - Favourites, also from the notification
+- Music goes on when you swipe the app away
 - All nine color themes
 
 **What it doesn't do yet**

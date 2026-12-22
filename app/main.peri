@@ -109,6 +109,9 @@ body Disc {
   picks = [] of whole
   reason = ""
   heard = 0
+  // Something was heard since the picks were made, and whether the app is out of sight.
+  stale = false
+  away = false
   open = false
   rise = 0.0
   pull = 0.0
@@ -150,6 +153,7 @@ body Disc {
   sky = 0
   dusk = 0
   sky_for = ""
+  sky_high = 0.0
   dusk_for = ""
   // Which layer has which cover, and when it was last seen; "s" is for small and "l" for large ones.
   arts = table of text to whole
@@ -160,6 +164,8 @@ body Disc {
   frames = 0
   hero = 0
   hero_for = ""
+  vinyl = 0
+  vinyl_for = ""
   record = 0
   record_for = ""
 
@@ -651,6 +657,19 @@ body Disc {
       remove t.worth[0]
     }
     set tastes[s.key] = t
+    set stale = true
+    if away {
+      send self.tidy()
+    }
+  }
+
+  // Save what was heard, and choose new picks. With many songs that takes a moment, so it waits
+  // until nothing moves and nobody is in the player.
+  on tidy() {
+    if not stale {
+      return
+    }
+    set stale = false
     list_ = [] of Known
     for k in keys(tastes) {
       add Known { key = k, taste = tastes[k] } to list_
@@ -735,7 +754,7 @@ body Disc {
     }
     keep("favorites.json", to_json(hearts))
     send self.buttons()
-    send self.pick()
+    set stale = true
   }
 
   on save_queue() {
@@ -783,6 +802,8 @@ body Disc {
   }
 
   on hidden() {
+    set away = true
+    send self.tidy()
     send self.save_queue()
     if searching {
       set searching = false
@@ -791,6 +812,7 @@ body Disc {
   }
 
   on shown_again() {
+    set away = false
     if allowed {
       send self.load()
     } else if music.allowed() {
@@ -1269,8 +1291,13 @@ body Disc {
       phone.hide()
     } else {
       send self.save_queue()
-      phone.close()
+      send self.tidy()
+      send self.leave()
     }
+  }
+
+  on leave() {
+    phone.close()
   }
 
   on typed(letter: text) {
@@ -1312,6 +1339,9 @@ body Disc {
     }
     seconds = min(0.1, spare)
     set spare = 0.0
+    if stale and not busy and rise == 0.0 {
+      send self.tidy()
+    }
     w = canvas.width()
     h = canvas.height()
     playing = music.playing()
@@ -1390,16 +1420,20 @@ body Disc {
     if playing and clock.now() - saved_at > 10000 {
       send self.save_queue()
     }
-    // Get one missing cover at a time, and none while the list flies by.
-    if length(wishes) > 0 and (abs(fling) < 1800.0 or down) and frames mod 2 == 0 {
-      send self.fetch(wishes[0])
+    // Covers are loaded in the background. Draw one that has come, and ask for the next.
+    for wish in wishes {
+      if music.ready(songs[wish.song].id) {
+        send self.fetch(wish)
+        stop
+      }
     }
     set making = [] of Zone
     set strips = [] of Zone
     set wishes = [] of Wish
     // The layers behind everything.
-    need = "{w} {h} {settings.look}"
-    if need != sky_for {
+    // A keyboard only covers part of them, so they're made again just for more room.
+    need = "{w} {settings.look}"
+    if need != sky_for or h > sky_high {
       if sky != 0 {
         canvas.forget(sky)
       }
@@ -1408,20 +1442,23 @@ body Disc {
       clouds(w, h, l)
       canvas.draw_on(0)
       set sky_for = need
+      set sky_high = h
     }
-    if rise > 0.0 and need != dusk_for {
+    // The one of the player is made early, so that opening it doesn't take longer.
+    set need = "{w} {h} {settings.look}"
+    if need != dusk_for and (rise > 0.0 or frames > 40 and not searching and not down) {
       if dusk != 0 {
         canvas.forget(dusk)
       }
       set dusk = canvas.layer(w, h)
       canvas.draw_on(dusk)
-      clouds(w, h, l)
+      canvas.picture(sky, 0.0, 0.0, w, sky_high)
       sunset(w, h, floor_at(h), l)
       canvas.draw_on(0)
       set dusk_for = need
     }
     if rise < 1.0 or pull > 0.5 {
-      canvas.picture(sky, 0.0, 0.0, w, h)
+      canvas.picture(sky, 0.0, 0.0, w, sky_high)
       draw_stars(stars, 0.0, w, h, h, 0.0, space, l)
       if not allowed {
         send self.draw_ask(w, h)
@@ -1590,7 +1627,7 @@ body Disc {
       card = min(w - 32.0, 620.0)
       high_ = card / 1.45
       need = "{s.key} {card} {settings.look}"
-      if need != hero_for {
+      if need != hero_for and music.ready(s.id) {
         if hero != 0 {
           canvas.forget(hero)
         }
@@ -1607,8 +1644,13 @@ body Disc {
         set hero_for = need
       }
       if y + high_ > 40.0 {
-        canvas.picture(hero, 16.0, y, card, high_)
-        trim_corners(16.0, y, card, high_, 14.0, void())
+        if need == hero_for {
+          canvas.picture(hero, 16.0, y, card, high_)
+          trim_corners(16.0, y, card, high_, 14.0, void())
+        } else {
+          cut(16.0, y, card, high_, 14.0)
+          canvas.fill(faint(panel(), 0.8))
+        }
         glass(16.0, y, card, high_, 14.0, l.one, 14.0, faint(void(), 0.0))
         rows = rows_of(s.title, 22.0, 5, card - 104.0, 2)
         base = y + high_ - 16.0
@@ -2108,14 +2150,31 @@ body Disc {
     disc = r * 0.8
     // The record is drawn once for each song, and then only turned.
     full = max(40.0, floor_real(min(canvas.width(), canvas.height()) * 0.4))
-    need = "{s.key} {full} {settings.look}"
-    if need != record_for {
-      if record != 0 {
+    base = "{full} {settings.look}"
+    if base != vinyl_for {
+      if vinyl != 0 {
+        canvas.forget(vinyl)
         canvas.forget(record)
       }
+      set vinyl = canvas.layer(full * 2.0 + 4.0, full * 2.0 + 4.0)
       set record = canvas.layer(full * 2.0 + 4.0, full * 2.0 + 4.0)
+      canvas.draw_on(vinyl)
+      draw_vinyl(full + 2.0, full, l)
+      canvas.draw_on(0)
+      set vinyl_for = base
+      set record_for = ""
+    }
+    // Until the cover is there, the label shows a star.
+    ready = record_for == "{s.key} true" or music.ready(s.id)
+    need = "{s.key} {ready}"
+    if need != record_for {
+      cover = 0
+      if ready {
+        set cover = music.cover(s.id)
+      }
       canvas.draw_on(record)
-      draw_record(music.cover(s.id), full + 2.0, full, l)
+      canvas.picture(vinyl, 0.0, 0.0, full * 2.0 + 4.0, full * 2.0 + 4.0)
+      draw_label(cover, full + 2.0, full * 0.42, l)
       canvas.draw_on(0)
       set record_for = need
     }
@@ -2651,8 +2710,8 @@ fn draw_row(s: Song, arts: table of text to whole, y: real, w: real, active: tru
   say(t, w - 16.0 - time_wide, y + 24.0, 12.0, 0, 0.0, low())
 }
 
-// The record of a song: black with grooves, light that turns with it, and the cover in the middle.
-fn draw_record(cover: whole, c: real, r: real, l: Look) {
+// A record: black with grooves, and light that turns with it.
+fn draw_vinyl(c: real, r: real, l: Look) {
   white = canvas.color(255, 255, 255)
   canvas.clear(hex(526095))
   canvas.circle(c, c, r, canvas.radial(c, c, r, [hex(1709616), hex(526095)]))
@@ -2673,7 +2732,12 @@ fn draw_record(cover: whole, c: real, r: real, l: Look) {
     faint(l.ink, 0.0),
     clear_,
   ]))
-  label = r * 0.42
+  canvas.ring(c, c, r, 3.0, canvas.sweep(c, c, 0.0, [l.one, l.two, l.one]))
+}
+
+// What is in the middle of the record: the cover, or a star.
+fn draw_label(cover: whole, c: real, label: real, l: Look) {
+  white = canvas.color(255, 255, 255)
   if cover != 0 {
     canvas.disc(cover, c, c, label, 0.0)
   } else {
@@ -2702,7 +2766,6 @@ fn draw_record(cover: whole, c: real, r: real, l: Look) {
     }
   }
   canvas.ring(c, c, label, 2.0, canvas.sweep(c, c, 0.0, [l.one, l.two, l.one]))
-  canvas.ring(c, c, r, 3.0, canvas.sweep(c, c, 0.0, [l.one, l.two, l.one]))
 }
 
 mission {
