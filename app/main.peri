@@ -1,0 +1,2729 @@
+// Stellar Disc S: Stellar Disc, rebuilt in Perigree. It lives next to the first one until
+// it can do everything that one can.
+//
+// main.peri    the player: what is played, what is shown, and what fingers do
+// look.peri    colors, letters, panels and planets
+// space.peri   the stars and the neon sun
+// tunes.peri   the library, its groups and your taste
+// icons.peri   Google's Material icons as curves
+use "look.peri"
+use "space.peri"
+use "tunes.peri"
+use "icons.peri"
+dock canvas, clock, dice, files, fx, music, phone
+
+// A part of the screen that can be touched. 'what' says what it does, and 'n' with what.
+shape Zone {
+  x: real
+  y: real
+  w: real
+  h: real
+  what: text
+  n: whole
+}
+
+// A cover that should be drawn soon.
+shape Wish {
+  key: text
+  song: whole
+  large: truth
+}
+
+shape Saved {
+  queue: list of text
+  before: list of text
+  at: whole
+  position: real
+  shuffle: truth
+  rotating: truth
+  repeat: text
+}
+
+shape Settings {
+  look: whole
+  page: text
+  tab: whole
+  sort: text
+}
+
+fn read_list(name: text) -> list of text {
+  return read list of text from files.read(name) else [] of text
+}
+
+fn keep(name: text, words: text) {
+  // Saved next to the old one first, so that a dying battery can't take both.
+  files.save("{name}.new", words) else {
+    return
+  }
+  files.move("{name}.new", name) else { }
+}
+
+body Disc {
+  // The library.
+  songs = [] of Song
+  ids = [] of whole
+  index = table of text to whole
+  allowed = false
+  asked = false
+  loaded = false
+  tastes = table of text to Taste
+  hearts = [] of text
+  hearted = table of text to truth
+  pins = [] of text
+  // What is played.
+  queue = [] of whole
+  before = [] of whole
+  at = -1
+  deck = [] of whole
+  shuffle = false
+  rotating = false
+  repeat = "off"
+  speed = 1.0
+  // The song at 'at' isn't in the player yet, and begins at 'begin_at' when it is.
+  waiting = true
+  // The song that is in the player, by its key, or "".
+  on_air = ""
+  begin_at = 0.0
+  jumped = 0.0
+  misses = 0
+  sleep_at = 0
+  sleep_end = false
+  saved_at = 0
+  // What is shown.
+  settings = Settings { look = 0, page = "home", tab = 0, sort = "A–Z" }
+  l = look("", 0, 0, 0)
+  page = "home"
+  tab = 0
+  order = "A–Z"
+  query = ""
+  searching = false
+  shown = [] of whole
+  // Where each of the 27 letters at the edge begins in 'shown', or -1.
+  starts_at = [] of whole
+  albums = [] of Group
+  artists = [] of Group
+  folders = [] of Group
+  smart = [] of Group
+  group = Group { key = "", title = "", note = "", songs = [] of whole }
+  in_group = false
+  picks = [] of whole
+  reason = ""
+  heard = 0
+  open = false
+  rise = 0.0
+  pull = 0.0
+  slide = 0.0
+  clear = false
+  gone = 0.0
+  sheet = ""
+  sheet_song = -1
+  lift = 0.0
+  news = ""
+  news_left = 0.0
+  // Moving things.
+  time = 0.0
+  spare = 0.0
+  space = 0.0
+  turn = 0.0
+  live = 0.0
+  stars = some_stars()
+  // Fingers.
+  zones = [] of Zone
+  making = [] of Zone
+  strips = [] of Zone
+  down = false
+  dragged = ""
+  start_x = 0.0
+  start_y = 0.0
+  last_x = 0.0
+  last_y = 0.0
+  held = 0.0
+  tapped_at = 0.0
+  aim = -1.0
+  letter_ = -1
+  fling = 0.0
+  flinging = ""
+  // How far each page and each row was moved, and how far that can go.
+  scrolls = table of text to real
+  limits = table of text to real
+  // Pictures that are kept as they were drawn.
+  sky = 0
+  dusk = 0
+  sky_for = ""
+  dusk_for = ""
+  // Which layer has which cover, and when it was last seen; "s" is for small and "l" for large ones.
+  arts = table of text to whole
+  seen = table of text to whole
+  small = [] of text
+  large = [] of text
+  wishes = [] of Wish
+  frames = 0
+  hero = 0
+  hero_for = ""
+  record = 0
+  record_for = ""
+
+  // ---- starting ----
+
+  on begin() {
+    set settings = read Settings from files.read("settings.json") else settings
+    set settings.look = max(0, min(length(all_looks()) - 1, settings.look))
+    set l = all_looks()[settings.look]
+    if settings.page == "library" {
+      set page = "library"
+    }
+    set tab = max(0, min(4, settings.tab))
+    if settings.sort == "NEWEST" or settings.sort == "ARTIST" {
+      set order = settings.sort
+    }
+    for k in (read list of Known from files.read("taste.json") else [] of Known) {
+      if length(k.taste.hours) == 4 and length(k.taste.when) == length(k.taste.worth) {
+        set tastes[k.key] = k.taste
+      }
+    }
+    set hearts = read_list("favorites.json")
+    for k in hearts {
+      set hearted[k] = true
+    }
+    set pins = read_list("pins.json")
+    set allowed = music.allowed()
+    if allowed {
+      send self.load()
+      send self.restore()
+    }
+  }
+
+  on answer(yes: truth) {
+    set asked = true
+    set allowed = yes
+    if yes {
+      send self.load()
+      send self.restore()
+    }
+  }
+
+  // Get the songs, and keep the queue as it was if some are new or gone.
+  on load() {
+    now = music.songs()
+    if loaded and now == ids {
+      return
+    }
+    old = songs
+    current = ""
+    if at >= 0 and at < length(queue) {
+      set current = songs[queue[at]].key
+    }
+    set ids = now
+    set songs = all_songs()
+    set index = table of text to whole
+    for n in 0 to length(songs) - 1 {
+      set index[songs[n].key] = n
+    }
+    set deck = [] of whole
+    // Everything that counts by the old numbers is made again; nothing may be drawn with them.
+    set shown = [] of whole
+    set albums = [] of Group
+    set artists = [] of Group
+    set folders = [] of Group
+    set smart = [] of Group
+    set picks = [] of whole
+    set wishes = [] of Wish
+    set zones = [] of Zone
+    set sheet_song = -1
+    if sheet == "song" or sheet == "delete" {
+      set sheet = ""
+    }
+    left = [] of whole
+    for n in group.songs {
+      if has(index, old[n].key) {
+        add index[old[n].key] to left
+      }
+    }
+    set group.songs = left
+    if loaded {
+      kept = [] of whole
+      place = -1
+      for i in 0 to length(queue) - 1 {
+        k = old[queue[i]].key
+        if has(index, k) {
+          if i == at {
+            set place = length(kept)
+          }
+          add index[k] to kept
+        } else if i == at {
+          // The song that was on is gone.
+          music.pause()
+          set waiting = true
+          set begin_at = 0.0
+          set place = length(kept)
+        }
+      }
+      set queue = kept
+      set at = min(place, length(kept) - 1)
+      kept_before = [] of whole
+      for n in before {
+        if has(index, old[n].key) {
+          add index[old[n].key] to kept_before
+        }
+      }
+      set before = kept_before
+    }
+    set loaded = true
+    send self.sift()
+    send self.pick()
+  }
+
+  // The queue from last time, paused where it was.
+  on restore() {
+    nothing = Saved {
+      queue = [] of text,
+      before = [] of text,
+      at = 0,
+      position = 0.0,
+      shuffle = false,
+      rotating = false,
+      repeat = "off",
+    }
+    s = read Saved from files.read("queue.json") else nothing
+    if length(queue) > 0 {
+      return
+    }
+    kept = [] of whole
+    place = 0
+    for i in 0 to length(s.queue) - 1 {
+      if i == s.at {
+        set place = length(kept)
+      }
+      if has(index, s.queue[i]) {
+        add index[s.queue[i]] to kept
+      }
+    }
+    old = [] of whole
+    for k in s.before {
+      if has(index, k) {
+        add index[k] to old
+      }
+    }
+    set queue = kept
+    set before = old
+    set shuffle = s.shuffle
+    set rotating = s.rotating
+    if s.repeat == "all" or s.repeat == "one" {
+      set repeat = s.repeat
+    }
+    if length(kept) > 0 {
+      set at = min(place, length(kept) - 1)
+      set waiting = true
+      set begin_at = max(0.0, min(s.position, songs[kept[at]].seconds - 1.0))
+    }
+  }
+
+  // What the library shows, after a search or another order.
+  on sift() {
+    q = lower(trim(query))
+    found = [] of whole
+    for n in 0 to length(songs) - 1 {
+      if q == "" or has(songs[n].all, q) {
+        add n to found
+      }
+    }
+    set shown = sort_songs(songs, found, order)
+    places = [] of whole
+    for i in 0 to 26 {
+      add -1 to places
+    }
+    for i in 0 to length(shown) - 1 {
+      name = songs[shown[i]].title
+      if order == "ARTIST" {
+        set name = songs[shown[i]].artist
+      }
+      slot = rail_slot(name)
+      if places[slot] < 0 {
+        set places[slot] = i
+      }
+    }
+    set starts_at = places
+    set albums = groups_of(songs, found, "ALBUM")
+    set artists = groups_of(songs, found, "ARTIST")
+    set folders = groups_of(songs, found, "FOLDER")
+  }
+
+  // The front page: picks, and the lists that make themselves.
+  on pick() {
+    now = clock.now()
+    set picks = picks_of(songs, tastes, now, clock.local(), 13)
+    if length(picks) > 0 {
+      s = songs[picks[0]]
+      set reason = reason_for(tastes[s.key] else no_taste(), s, now, clock.local())
+    }
+    set heard = 0
+    played = [] of whole
+    last = [] of whole
+    often = [] of whole
+    for k in keys(tastes) {
+      t = tastes[k]
+      set heard = heard + t.plays + t.skips
+      if has(index, k) and t.plays > 0 {
+        add index[k] to played
+        add t.last to last
+        add t.plays to often
+      }
+    }
+    loved = [] of whole
+    for k in hearts {
+      if has(index, k) {
+        add index[k] to loved
+      }
+    }
+    every = [] of whole
+    for n in 0 to length(songs) - 1 {
+      add n to every
+    }
+    lists = [] of Group
+    add Group { key = "smart:hearts", title = "♥ Favourites", note = "", songs = loved } to lists
+    add Group {
+      key = "smart:recent",
+      title = "Recently played",
+      note = "",
+      songs = first_of(most_first(played, last), 50),
+    } to lists
+    add Group {
+      key = "smart:most",
+      title = "Most played",
+      note = "",
+      songs = first_of(most_first(played, often), 50),
+    } to lists
+    add Group {
+      key = "smart:added",
+      title = "Recently added",
+      note = "",
+      songs = first_of(sort_songs(songs, every, "NEWEST"), 50),
+    } to lists
+    for i in 0 to 3 {
+      set lists[i].note = "{length(lists[i].songs)} tracks"
+      if in_group and group.key == lists[i].key {
+        set group = lists[i]
+      }
+    }
+    set smart = lists
+  }
+
+  // ---- playing ----
+
+  // Any song from the library or a list: that one, and then a random rotation.
+  on play_song(n: whole) {
+    send self.note_heard(false)
+    dealt = deal(deck, length(songs), 149, [n])
+    set deck = dealt.deck
+    fresh = [n]
+    for c in dealt.cards {
+      add c to fresh
+    }
+    set queue = fresh
+    set before = [] of whole
+    set shuffle = false
+    set rotating = true
+    set at = 0
+    send self.start(0.0, true)
+  }
+
+  // A list in its order, or mixed.
+  on play_list(list_: list of whole, mix: truth) {
+    if length(list_) == 0 {
+      return
+    }
+    send self.note_heard(false)
+    set rotating = false
+    set shuffle = mix
+    set before = [] of whole
+    set queue = list_
+    if mix {
+      set before = list_
+      set queue = mixed(list_)
+    }
+    set at = 0
+    send self.start(0.0, true)
+  }
+
+  // Put the song at 'at' into the player, and leave it paused there unless 'on_' is true.
+  on start(from: real, on_: truth) {
+    if at < 0 or at >= length(queue) {
+      return
+    }
+    set waiting = false
+    set jumped = from
+    music.background(true)
+    fx.speed(speed)
+    set on_air = songs[queue[at]].key
+    if on_ {
+      music.play(songs[queue[at]].id)
+    } else {
+      music.volume(0.0)
+      music.play(songs[queue[at]].id)
+      music.pause()
+      music.volume(1.0)
+    }
+    if from > 0.5 {
+      music.seek(from)
+    }
+    send self.buttons()
+    send self.save_queue()
+  }
+
+  // The notification's own buttons.
+  on buttons() {
+    heart = "heart"
+    if at >= 0 and at < length(queue) {
+      if has(hearted, songs[queue[at]].key) {
+        set heart = "heart on"
+      }
+    }
+    mix = "shuffle"
+    if shuffle {
+      set mix = "shuffle on"
+    }
+    music.buttons([heart, mix])
+  }
+
+  on pressed(name: text) {
+    if starts(name, "heart") {
+      if at >= 0 and at < length(queue) {
+        send self.love(queue[at])
+      }
+    } else if starts(name, "shuffle") {
+      send self.mix()
+    }
+  }
+
+  on toggle() {
+    if at < 0 or at >= length(queue) {
+      if length(songs) > 0 {
+        send self.play_song(dice.roll(0, length(songs) - 1))
+      }
+    } else if waiting {
+      send self.start(begin_at, true)
+    } else if music.playing() {
+      music.pause()
+      send self.save_queue()
+    } else {
+      music.resume()
+    }
+  }
+
+  // Go to a place in the queue. A rotation then drops what is far behind and deals new songs.
+  on go(place: whole, on_: truth) {
+    if place < 0 or place >= length(queue) {
+      return
+    }
+    set at = place
+    if rotating {
+      drop = min(at - 49, length(queue) - 1)
+      if drop > 0 {
+        kept = [] of whole
+        for i in drop to length(queue) - 1 {
+          add queue[i] to kept
+        }
+        set queue = kept
+        set at = at - drop
+      }
+      if length(queue) < 150 {
+        dealt = deal(deck, length(songs), 150 - length(queue), queue)
+        set deck = dealt.deck
+        for c in dealt.cards {
+          add c to queue
+        }
+      }
+    }
+    if waiting and not on_ {
+      // Still paused from last time: only show the other song.
+      set begin_at = 0.0
+      send self.save_queue()
+    } else {
+      send self.start(0.0, on_)
+    }
+  }
+
+  on next() {
+    if length(queue) == 0 {
+      return
+    }
+    if at + 1 < length(queue) {
+      send self.note_heard(false)
+      send self.go(at + 1, music.playing())
+    } else if repeat != "off" or rotating {
+      send self.note_heard(false)
+      send self.go(0, music.playing())
+    }
+  }
+
+  on previous() {
+    if length(queue) == 0 {
+      return
+    }
+    if not waiting and music.position() > 3.0 {
+      music.seek(0.0)
+      set jumped = 0.0
+    } else if at > 0 {
+      send self.note_heard(false)
+      send self.go(at - 1, music.playing())
+    } else if repeat == "all" {
+      send self.note_heard(false)
+      send self.go(length(queue) - 1, music.playing())
+    }
+  }
+
+  // The song ended by itself, or can't be played.
+  on finished() {
+    if waiting or at < 0 or at >= length(queue) {
+      return
+    }
+    broken = music.position() < 1.0 and songs[queue[at]].seconds > 5.0 and music.length() <= 0.0
+    if broken {
+      set misses = misses + 1
+      set news = "I can't play \"{songs[queue[at]].title}\""
+      set news_left = 3.0
+      if misses > 5 {
+        set waiting = true
+        set begin_at = 0.0
+        return
+      }
+    } else {
+      set misses = 0
+      send self.note_heard(true)
+    }
+    if sleep_end {
+      set sleep_end = false
+      set waiting = true
+      set begin_at = 0.0
+      if at + 1 < length(queue) {
+        set at = at + 1
+      }
+      send self.save_queue()
+    } else if repeat == "one" and not broken {
+      send self.start(0.0, true)
+    } else if at + 1 < length(queue) {
+      send self.go(at + 1, true)
+    } else if repeat == "all" or rotating {
+      send self.go(0, true)
+    } else {
+      set waiting = true
+      set begin_at = 0.0
+      send self.save_queue()
+    }
+  }
+
+  // Remember how a song was heard, for the picks: finished, partly, or skipped.
+  on note_heard(ended: truth) {
+    // This is about what is in the player; the queue may have moved on already.
+    if not has(index, on_air) {
+      return
+    }
+    s = songs[index[on_air]]
+    set on_air = ""
+    listened = max(0.0, music.position() - jumped)
+    if ended {
+      set listened = max(0.0, s.seconds - jumped)
+    }
+    if listened < 3.0 and not ended {
+      return
+    }
+    t = tastes[s.key] else no_taste()
+    now = clock.now()
+    worth = 0.5
+    if ended or listened >= s.seconds * 0.8 {
+      set worth = 1.0
+      set t.full = t.full + 1
+    } else if listened < 30.0 or listened < s.seconds * 0.3 {
+      set worth = -0.7
+      set t.skips = t.skips + 1
+    }
+    if worth > 0.0 {
+      set t.plays = t.plays + 1
+      set t.last = now
+      bucket = part_of_day(clock.local())
+      set t.hours[bucket] = t.hours[bucket] + 1
+    }
+    set t.seconds = t.seconds + round(listened)
+    add now to t.when
+    add worth to t.worth
+    if length(t.when) > 20 {
+      remove t.when[0]
+      remove t.worth[0]
+    }
+    set tastes[s.key] = t
+    list_ = [] of Known
+    for k in keys(tastes) {
+      add Known { key = k, taste = tastes[k] } to list_
+    }
+    keep("taste.json", to_json(list_))
+    send self.pick()
+  }
+
+  // Shuffle. A rotation is random already, so there it only mixes what comes next.
+  on mix() {
+    if length(queue) == 0 {
+      return
+    }
+    played = [] of whole
+    ahead = [] of whole
+    for i in 0 to length(queue) - 1 {
+      if i <= at {
+        add queue[i] to played
+      } else {
+        add queue[i] to ahead
+      }
+    }
+    current = queue[at]
+    if rotating {
+      for n in mixed(ahead) {
+        add n to played
+      }
+      set queue = played
+      set news = "Already random. Reshuffled the songs coming up."
+      set news_left = 2.0
+    } else if shuffle {
+      set shuffle = false
+      if length(before) > 0 {
+        set queue = before
+        set at = 0
+        for i in 0 to length(before) - 1 {
+          if before[i] == current {
+            set at = i
+          }
+        }
+      }
+      set before = [] of whole
+    } else {
+      set shuffle = true
+      set before = queue
+      rest = [] of whole
+      for i in 0 to length(queue) - 1 {
+        if i != at {
+          add queue[i] to rest
+        }
+      }
+      fresh = [current]
+      for n in mixed(rest) {
+        add n to fresh
+      }
+      set queue = fresh
+      set at = 0
+    }
+    send self.buttons()
+    send self.save_queue()
+  }
+
+  on love(n: whole) {
+    k = songs[n].key
+    if has(hearted, k) {
+      remove hearted[k]
+      kept = [] of text
+      for other in hearts {
+        if other != k {
+          add other to kept
+        }
+      }
+      set hearts = kept
+    } else {
+      set hearted[k] = true
+      // The newest comes first.
+      fresh = [k]
+      for other in hearts {
+        add other to fresh
+      }
+      set hearts = fresh
+    }
+    keep("favorites.json", to_json(hearts))
+    send self.buttons()
+    send self.pick()
+  }
+
+  on save_queue() {
+    if not loaded {
+      return
+    }
+    names = [] of text
+    for n in queue {
+      add songs[n].key to names
+    }
+    old = [] of text
+    for n in before {
+      add songs[n].key to old
+    }
+    place = begin_at
+    if not waiting {
+      set place = music.position()
+    }
+    set saved_at = clock.now()
+    keep("queue.json", to_json(Saved {
+      queue = names,
+      before = old,
+      at = max(0, at),
+      position = place,
+      shuffle = shuffle,
+      rotating = rotating,
+      repeat = repeat,
+    }))
+  }
+
+  on save_settings() {
+    set settings.page = page
+    set settings.tab = tab
+    set settings.sort = order
+    keep("settings.json", to_json(settings))
+  }
+
+  // Someone deleted a song.
+  on removed(done: truth) {
+    if done {
+      set news = "Deleted"
+      set news_left = 2.0
+      send self.load()
+    }
+  }
+
+  on hidden() {
+    send self.save_queue()
+    if searching {
+      set searching = false
+      phone.keyboard(false)
+    }
+  }
+
+  on shown_again() {
+    if allowed {
+      send self.load()
+    } else if music.allowed() {
+      send self.answer(true)
+    }
+  }
+
+  // The sleep timer: over the last 15 seconds the music gets softer.
+  on rang(name: text) {
+    if name != "sleep" or sleep_at == 0 {
+      return
+    }
+    left = to_real(sleep_at - clock.now()) / 1000.0
+    if left <= 0.0 {
+      music.pause()
+      music.volume(1.0)
+      set sleep_at = 0
+      send self.save_queue()
+    } else {
+      music.volume(max(0.0, min(1.0, left / 15.0)))
+      clock.ring("sleep", 0.4)
+    }
+  }
+
+  on sleep(minutes: whole) {
+    clock.forget("sleep")
+    music.volume(1.0)
+    set sleep_end = minutes < 0
+    set sleep_at = 0
+    if minutes > 0 {
+      set sleep_at = clock.now() + minutes * 60000
+      clock.ring("sleep", to_real(minutes) * 60.0 - 15.0)
+    }
+  }
+
+  // ---- fingers ----
+
+  on touched(x: real, y: real) {
+    set down = true
+    set dragged = ""
+    set start_x = x
+    set start_y = y
+    set last_x = x
+    set last_y = y
+    set held = 0.0
+    set fling = 0.0
+    z = zone_at(zones, x, y)
+    if z.what == "seek" {
+      set dragged = "seek"
+      set aim = max(0.0, min(1.0, (x - z.x) / z.w))
+    } else if z.what == "rail" {
+      set dragged = "rail"
+      send self.rail(y)
+    }
+  }
+
+  on moved(x: real, y: real) {
+    if not down {
+      return
+    }
+    dx = x - last_x
+    dy = y - last_y
+    set last_x = x
+    set last_y = y
+    if dragged == "" and (abs(x - start_x) > 8.0 or abs(y - start_y) > 8.0) {
+      sideways = abs(x - start_x) > abs(y - start_y)
+      z = zone_at(zones, start_x, start_y)
+      strip = zone_at(strips, start_x, start_y)
+      if z.what == "mini" or z.what == "mini play" or z.what == "mini next" {
+        set dragged = "mini"
+      } else if sheet != "" {
+        set dragged = "sheet"
+      } else if sideways and strip.what != "" {
+        set dragged = strip.what
+      } else if open {
+        if sideways {
+          set dragged = "slide"
+        } else {
+          set dragged = "pull"
+        }
+      } else {
+        set dragged = "page"
+      }
+    }
+    if dragged == "seek" {
+      z = named(zones, "seek")
+      if z.w > 0.0 {
+        set aim = max(0.0, min(1.0, (x - z.x) / z.w))
+      }
+    } else if dragged == "rail" {
+      send self.rail(y)
+    } else if dragged == "slide" {
+      set slide = slide + dx
+    } else if dragged == "pull" {
+      set pull = pull + dy
+    } else if dragged == "sheet" {
+      send self.scroll_by("sheet", -dy)
+      set fling = -dy * 60.0
+      set flinging = "sheet"
+    } else if dragged == "page" {
+      send self.scroll_by(self_page(open, page, tab, in_group), -dy)
+      set fling = -dy * 60.0
+      set flinging = self_page(open, page, tab, in_group)
+    } else if dragged != "" and dragged != "mini" {
+      send self.scroll_by(dragged, -dx)
+      set fling = -dx * 60.0
+      set flinging = dragged
+    }
+  }
+
+  on scroll_by(what: text, much: real) {
+    most = limits[what] else 0.0
+    set scrolls[what] = max(0.0, min(most, (scrolls[what] else 0.0) + much))
+  }
+
+  on wheel(amount: real) {
+    if sheet != "" {
+      send self.scroll_by("sheet", amount * 60.0)
+    } else {
+      send self.scroll_by(self_page(open, page, tab, in_group), amount * 60.0)
+    }
+  }
+
+  on released(x: real, y: real) {
+    if not down {
+      return
+    }
+    set down = false
+    how = dragged
+    set dragged = ""
+    set letter_ = -1
+    if how == "held" {
+      return
+    }
+    if how == "seek" {
+      if aim >= 0.0 {
+        send self.seek_to(aim)
+      }
+      set aim = -1.0
+    } else if how == "mini" {
+      if abs(x - start_x) > abs(y - start_y) {
+        if x - start_x < -56.0 {
+          send self.next()
+        } else if x - start_x > 56.0 {
+          send self.previous()
+        }
+      } else if y - start_y < -39.0 {
+        set open = true
+      }
+    } else if how == "slide" {
+      if slide < -canvas.width() * 0.2 and at + 1 < length(queue) {
+        set slide = canvas.width() * 0.8
+        send self.next()
+      } else if slide > canvas.width() * 0.2 and at > 0 {
+        set slide = -canvas.width() * 0.8
+        send self.note_heard(false)
+        send self.go(at - 1, music.playing())
+      }
+    } else if how == "pull" {
+      if pull > 140.0 {
+        set rise = max(0.0, 1.0 - pull / canvas.height())
+        set pull = 0.0
+        set open = false
+      }
+    } else if how == "" {
+      set fling = 0.0
+      z = zone_at(zones, x, y)
+      if z.what != "" {
+        send self.act(z.what, z.n)
+      } else if searching {
+        set searching = false
+        phone.keyboard(false)
+      }
+    }
+  }
+
+  on seek_to(part_: real) {
+    if at < 0 or at >= length(queue) {
+      return
+    }
+    if waiting {
+      set begin_at = songs[queue[at]].seconds * part_
+      send self.save_queue()
+    } else {
+      long = music.length()
+      if long <= 0.0 {
+        set long = songs[queue[at]].seconds
+      }
+      // Only what was really heard counts.
+      set jumped = jumped + part_ * long - music.position()
+      music.seek(part_ * long)
+    }
+  }
+
+  // The letters at the right edge of a long list.
+  on rail(y: real) {
+    z = named(zones, "rail")
+    if z.h <= 0.0 {
+      return
+    }
+    slot = max(0, min(26, floor((y - z.y) / z.h * 27.0)))
+    if slot == letter_ {
+      return
+    }
+    set letter_ = slot
+    phone.buzz(0.01)
+    // A letter without songs goes to the next one that has some, or else to the one before.
+    place = -1
+    for i in slot to 26 {
+      if place < 0 {
+        set place = starts_at[i] else -1
+      }
+    }
+    for i in 0 to slot {
+      if place < 0 {
+        set place = starts_at[slot - i] else -1
+      }
+    }
+    set place = max(0, place)
+    set scrolls["songs"] = min(limits["songs"] else 0.0, 42.0 + to_real(place) * 64.0)
+  }
+
+  // A long touch.
+  on hold(what: text, n: whole) {
+    if what == "song" or what == "pick" or what == "hero" or what == "hero play" {
+      phone.buzz(0.03)
+      set sheet_song = n
+      set sheet = "song"
+    } else if what == "disc" {
+      phone.buzz(0.03)
+      set sheet = "queue"
+      send self.show_current()
+    }
+  }
+
+  // Scroll the queue to the song that's on.
+  on show_current() {
+    set scrolls["sheet"] = to_real(max(0, at - 2)) * 64.0
+  }
+
+  on open_group(g: Group) {
+    set group = g
+    set in_group = true
+    set scrolls["group"] = 0.0
+    if searching {
+      set searching = false
+      phone.keyboard(false)
+    }
+  }
+
+  // What the things on the screen do.
+  on act(what: text, n: whole) {
+    if what == "song" or what == "pick" or what == "hero" or what == "hero play" {
+      if searching {
+        set searching = false
+        phone.keyboard(false)
+      }
+      send self.play_song(n)
+    } else if what == "mini" {
+      set open = true
+    } else if what == "mini play" or what == "play" {
+      send self.toggle()
+    } else if what == "mini next" or what == "next" {
+      phone.buzz(0.01)
+      send self.next()
+    } else if what == "previous" {
+      phone.buzz(0.01)
+      send self.previous()
+    } else if what == "shuffle" {
+      send self.mix()
+    } else if what == "repeat" {
+      if repeat == "off" {
+        set repeat = "all"
+      } else if repeat == "all" {
+        set repeat = "one"
+      } else {
+        set repeat = "off"
+      }
+      send self.save_queue()
+    } else if what == "heart" {
+      phone.buzz(0.02)
+      send self.love(n)
+    } else if what == "close player" {
+      set open = false
+    } else if what == "disc" {
+      // Twice quickly: play or pause.
+      if clear {
+        set clear = false
+      } else if time - tapped_at < 0.35 {
+        send self.toggle()
+        set tapped_at = 0.0
+      } else {
+        set tapped_at = time
+      }
+    } else if what == "clear" {
+      set clear = not clear
+    } else if what == "queue" {
+      set sheet = "queue"
+      send self.show_current()
+    } else if what == "sleep" or what == "speed" or what == "settings" {
+      set scrolls["sheet"] = 0.0
+      set sheet = what
+    } else if what == "library" or what == "home" {
+      set page = what
+      set in_group = false
+      set searching = false
+      phone.keyboard(false)
+      send self.save_settings()
+    } else if what == "find" {
+      set page = "library"
+      set in_group = false
+      set tab = 0
+      set scrolls["songs"] = 0.0
+      set searching = true
+      phone.keyboard(true)
+    } else if what == "clear find" {
+      set query = ""
+      send self.sift()
+    } else if what == "tab" {
+      set tab = n
+      send self.save_settings()
+    } else if what == "sort" {
+      if order == "A–Z" {
+        set order = "NEWEST"
+      } else if order == "NEWEST" {
+        set order = "ARTIST"
+      } else {
+        set order = "A–Z"
+      }
+      set scrolls["songs"] = 0.0
+      send self.sift()
+      send self.save_settings()
+    } else if what == "play shown" {
+      send self.play_list(shown, false)
+    } else if what == "mix shown" {
+      send self.play_list(shown, true)
+    } else if what == "play group" {
+      send self.play_list(group.songs, false)
+    } else if what == "mix group" {
+      send self.play_list(group.songs, true)
+    } else if what == "back" {
+      set in_group = false
+    } else if what == "album" {
+      send self.open_group(albums[n])
+    } else if what == "artist" {
+      send self.open_group(artists[n])
+    } else if what == "folder" {
+      send self.open_group(folders[n])
+    } else if what == "smart" {
+      send self.open_group(smart[n])
+    } else if what == "ask" {
+      music.ask()
+    } else {
+      send self.act_sheet(what, n)
+    }
+  }
+
+  // The same for the sheets that come up from below.
+  on act_sheet(what: text, n: whole) {
+    if what == "shade" {
+      set sheet = ""
+    } else if what == "queue song" {
+      send self.note_heard(false)
+      send self.go(n, true)
+    } else if what == "queue up" and n > 0 and n < length(queue) {
+      send self.swap(n, n - 1)
+    } else if what == "queue down" and n + 1 < length(queue) {
+      send self.swap(n, n + 1)
+    } else if what == "queue remove" and n < length(queue) and n != at {
+      remove queue[n]
+      if n < at {
+        set at = at - 1
+      }
+      send self.save_queue()
+    } else if what == "sleep for" {
+      send self.sleep(n)
+      set sheet = ""
+    } else if what == "speed at" {
+      set speed = to_real(n) / 100.0
+      fx.speed(speed)
+    } else if what == "look" {
+      set settings.look = n
+      set l = all_looks()[n]
+      // Planets have the theme's colors, so they're drawn again.
+      for k in keys(arts) {
+        canvas.forget(arts[k])
+      }
+      set arts = table of text to whole
+      set seen = table of text to whole
+      set small = [] of text
+      set large = [] of text
+      send self.save_settings()
+    } else if what == "menu heart" {
+      send self.love(sheet_song)
+      set sheet = ""
+    } else if what == "menu next" or what == "menu last" {
+      if length(queue) == 0 {
+        send self.play_song(sheet_song)
+      } else {
+        fresh = [] of whole
+        for i in 0 to length(queue) - 1 {
+          add queue[i] to fresh
+          if what == "menu next" and i == at {
+            add sheet_song to fresh
+          }
+        }
+        if what == "menu last" {
+          add sheet_song to fresh
+        }
+        set queue = fresh
+        if what == "menu next" {
+          set news = "Plays next"
+        } else {
+          set news = "Added to the queue"
+        }
+        set news_left = 2.0
+        send self.save_queue()
+      }
+      set sheet = ""
+    } else if what == "menu pin" {
+      k = songs[sheet_song].key
+      kept = [] of text
+      for other in pins {
+        if other != k {
+          add other to kept
+        }
+      }
+      if length(kept) == length(pins) {
+        add k to kept
+      }
+      set pins = kept
+      keep("pins.json", to_json(pins))
+      set sheet = ""
+    } else if what == "menu delete" {
+      if on_phone() {
+        // Android asks whether that's right.
+        music.remove(songs[sheet_song].id)
+        set sheet = ""
+      } else {
+        set sheet = "delete"
+      }
+    } else if what == "delete" {
+      music.remove(songs[sheet_song].id)
+      set sheet = ""
+    }
+  }
+
+  on swap(a: whole, b: whole) {
+    one = queue[a]
+    set queue[a] = queue[b]
+    set queue[b] = one
+    if at == a {
+      set at = b
+    } else if at == b {
+      set at = a
+    }
+    send self.save_queue()
+  }
+
+  on back() {
+    if sheet != "" {
+      set sheet = ""
+    } else if open {
+      set open = false
+    } else if searching {
+      set searching = false
+      phone.keyboard(false)
+    } else if in_group {
+      set in_group = false
+    } else if page == "library" and query != "" {
+      set query = ""
+      send self.sift()
+    } else if page == "library" {
+      send self.act("home", 0)
+    } else if music.playing() {
+      phone.hide()
+    } else {
+      send self.save_queue()
+      phone.close()
+    }
+  }
+
+  on typed(letter: text) {
+    if searching {
+      set query = "{query}{letter}"
+      set scrolls["songs"] = 0.0
+      send self.sift()
+    }
+  }
+
+  on key(name: text) {
+    if searching {
+      if name == "backspace" and length(query) > 0 {
+        set query = part(query, 0, length(query) - 1)
+        send self.sift()
+      } else if name == "enter" {
+        set searching = false
+        phone.keyboard(false)
+      }
+    } else if name == "space" {
+      send self.toggle()
+    } else if name == "right" {
+      send self.next()
+    } else if name == "left" {
+      send self.previous()
+    }
+  }
+
+  // ---- drawing ----
+
+  on frame(since: real) {
+    // To spare the battery, the sky alone moves 30 times a second, and the disc at most 60
+    // times. While a finger or anything else moves, it's as often as the screen can.
+    set spare = spare + since
+    busy = down or abs(fling) > 8.0 or slide != 0.0 or pull > 0.5 or frames < 60
+    set busy = busy or rise > 0.0 and rise < 1.0 or sheet != "" and lift < 0.99 or length(wishes) > 0
+    if not busy and (spare < 0.0145 or rise < 1.0 and spare < 0.031) {
+      return
+    }
+    seconds = min(0.1, spare)
+    set spare = 0.0
+    w = canvas.width()
+    h = canvas.height()
+    playing = music.playing()
+    set time = time + seconds
+    set frames = frames + 1
+    pace = 0.6
+    if open and rise > 0.99 {
+      set pace = 0.3
+      if playing {
+        set pace = 1.6
+      }
+    }
+    set space = space + seconds * pace
+    if playing {
+      set turn = turn + seconds * 40.0
+      if turn >= 3600.0 {
+        set turn = turn - 3600.0
+      }
+      set live = min(1.0, live + seconds / 0.8)
+      if music.position() > 1.0 {
+        set misses = 0
+      }
+    } else {
+      set live = max(0.0, live - seconds / 0.8)
+    }
+    // Things glide to where they belong.
+    glide = min(1.0, seconds * 13.0)
+    if open {
+      set rise = rise + (1.0 - rise) * glide
+      if rise > 0.998 {
+        set rise = 1.0
+      }
+    } else {
+      set rise = rise * (1.0 - glide)
+      if rise < 0.004 {
+        set rise = 0.0
+      }
+    }
+    if sheet != "" {
+      set lift = min(1.0, lift + (1.0 - lift) * glide + 0.001)
+    } else {
+      set lift = 0.0
+    }
+    if clear and open {
+      set gone = min(1.0, gone + seconds / 0.6)
+    } else {
+      set gone = max(0.0, gone - seconds / 0.6)
+    }
+    if dragged != "slide" {
+      set slide = slide * (1.0 - glide)
+      if abs(slide) < 0.5 {
+        set slide = 0.0
+      }
+    }
+    if dragged != "pull" {
+      set pull = pull * (1.0 - glide)
+      if abs(pull) < 0.5 {
+        set pull = 0.0
+      }
+    }
+    if not down and abs(fling) > 8.0 {
+      send self.scroll_by(flinging, fling * seconds)
+      set fling = fling * power(0.965, max(1, round(seconds * 60.0)))
+    }
+    if down and dragged == "" {
+      set held = held + seconds
+      if held > 0.45 {
+        z = zone_at(zones, start_x, start_y)
+        if z.what == "song" or z.what == "pick" or z.what == "hero" or z.what == "hero play" or z.what == "disc" {
+          set dragged = "held"
+          send self.hold(z.what, z.n)
+        }
+      }
+    }
+    set news_left = max(0.0, news_left - seconds)
+    if playing and clock.now() - saved_at > 10000 {
+      send self.save_queue()
+    }
+    // Get one missing cover at a time, and none while the list flies by.
+    if length(wishes) > 0 and (abs(fling) < 1800.0 or down) and frames mod 2 == 0 {
+      send self.fetch(wishes[0])
+    }
+    set making = [] of Zone
+    set strips = [] of Zone
+    set wishes = [] of Wish
+    // The layers behind everything.
+    need = "{w} {h} {settings.look}"
+    if need != sky_for {
+      if sky != 0 {
+        canvas.forget(sky)
+      }
+      set sky = canvas.layer(w, h)
+      canvas.draw_on(sky)
+      clouds(w, h, l)
+      canvas.draw_on(0)
+      set sky_for = need
+    }
+    if rise > 0.0 and need != dusk_for {
+      if dusk != 0 {
+        canvas.forget(dusk)
+      }
+      set dusk = canvas.layer(w, h)
+      canvas.draw_on(dusk)
+      clouds(w, h, l)
+      sunset(w, h, floor_at(h), l)
+      canvas.draw_on(0)
+      set dusk_for = need
+    }
+    if rise < 1.0 or pull > 0.5 {
+      canvas.picture(sky, 0.0, 0.0, w, h)
+      draw_stars(stars, 0.0, w, h, h, 0.0, space, l)
+      if not allowed {
+        send self.draw_ask(w, h)
+      } else if in_group {
+        send self.draw_group(w, h)
+      } else if page == "library" {
+        send self.draw_library(w, h)
+      } else {
+        send self.draw_home(w, h)
+      }
+    } else {
+      send self.front(w, h)
+    }
+  }
+
+  // Each of these sends the next one when it's done, so that they're drawn in this order:
+  // the page, the small player, the large player, and a sheet on top.
+  on front(w: real, h: real) {
+    if rise < 1.0 or pull > 0.5 {
+      send self.draw_mini(w, h)
+    }
+    if rise > 0.0 {
+      send self.draw_player(w, h, h * (1.0 - rise) + max(0.0, pull))
+    } else {
+      send self.over(w, h)
+    }
+  }
+
+  on over(w: real, h: real) {
+    if sheet != "" {
+      send self.draw_sheet(w, h)
+    } else {
+      send self.finish(w, h)
+    }
+  }
+
+  on finish(w: real, h: real) {
+    if news_left > 0.0 {
+      t = fit(news, 13.0, 2, 0.0, w - 80.0)
+      wide_ = wide(t, 13.0, 2, 0.0) + 32.0
+      y = h - 150.0
+      glass((w - wide_) / 2.0, y, wide_, 38.0, 8.0, l.one, 6.0, panel())
+      say_middle(t, w / 2.0, y + 10.0, 13.0, 2, 0.0, high())
+    }
+    set zones = making
+  }
+
+  // Draw the cover of a song, or its planet, on a small layer of its own. When there are
+  // enough layers, the one that wasn't looked at for the longest time is used again.
+  on fetch(wish: Wish) {
+    side = 48.0
+    mark = "s"
+    names = small
+    room = 100
+    if wish.large {
+      set side = 160.0
+      set mark = "l"
+      set names = large
+      set room = 24
+    }
+    layer = 0
+    if length(names) < room {
+      set layer = canvas.layer(side, side)
+      if layer == 0 {
+        return
+      }
+    } else {
+      oldest = 0
+      for i in 1 to room - 1 {
+        if (seen[names[i]] else 0) < (seen[names[oldest]] else 0) {
+          set oldest = i
+        }
+      }
+      set layer = arts[names[oldest]]
+      remove arts[names[oldest]]
+      remove seen[names[oldest]]
+      remove names[oldest]
+    }
+    key = "{mark}{wish.key}"
+    s = songs[wish.song]
+    canvas.draw_on(layer)
+    square(music.cover(s.id), 0.0, 0.0, side, s.seed, l)
+    canvas.draw_on(0)
+    add key to names
+    set arts[key] = layer
+    set seen[key] = frames
+    if wish.large {
+      set large = names
+    } else {
+      set small = names
+    }
+  }
+
+  // Note that a cover is needed, and wish for it if it isn't there yet.
+  on want(song: whole, big: truth) {
+    if song < 0 or song >= length(songs) {
+      return
+    }
+    k = songs[song].art
+    key = "s{k}"
+    if big {
+      set key = "l{k}"
+    }
+    if has(arts, key) {
+      set seen[key] = frames
+    } else {
+      add Wish { key = k, song = song, large = big } to wishes
+    }
+  }
+
+  // Before there are songs: ask for them.
+  on draw_ask(w: real, h: real) {
+    middle = w / 2.0
+    y = h / 2.0 - 120.0
+    t = "STELLAR//DISC S"
+    neon(t, middle - wide(t, 26.0, 1, 3.0) / 2.0, y, 26.0, w, l.one)
+    set y = y + 62.0
+    for row in rows_of("Stellar Disc S needs access to your music files to scan for tracks.", 16.0, 2, min(320.0, w - 64.0), 4) {
+      say_middle(row, middle, y, 16.0, 2, 0.2, high())
+      set y = y + 24.0
+    }
+    set y = y + 22.0
+    wide_ = wide("GRANT ACCESS", 16.0, 1, 3.0) + 56.0
+    glass(middle - wide_ / 2.0, y, wide_, 50.0, 14.0, l.one, 16.0, faint(panel(), 0.8))
+    say_middle("GRANT ACCESS", middle, y + 14.0, 16.0, 1, 3.0, l.one)
+    add Zone { x = middle - wide_ / 2.0, y = y, w = wide_, h = 50.0, what = "ask", n = 0 } to making
+    if asked {
+      for row in rows_of("Android didn't allow it. If it no longer asks, turn on Music and audio for this app in the phone's settings.", 12.0, 2, min(320.0, w - 64.0), 4) {
+        say_middle(row, middle, y + 70.0, 12.0, 2, 0.0, low())
+        set y = y + 18.0
+      }
+    }
+    send self.front(w, h)
+  }
+
+  // ---- the front page ----
+
+  on draw_home(w: real, h: real) {
+    bottom = h - mini_room(length(queue))
+    t = "STELLAR//DISC"
+    neon(t, (w - wide(t, 20.0, 1, 3.0)) / 2.0, 14.0, 20.0, w, l.one)
+    icon("search", w - 88.0, 16.0, 24.0, l.one)
+    icon("settings", w - 40.0, 16.0, 24.0, low())
+    add Zone { x = w - 100.0, y = 4.0, w = 48.0, h = 48.0, what = "find", n = 0 } to making
+    add Zone { x = w - 52.0, y = 4.0, w = 48.0, h = 48.0, what = "settings", n = 0 } to making
+    canvas.only(0.0, 56.0, w, bottom - 56.0)
+    top = 56.0 - (scrolls["home"] else 0.0)
+    y = top + 18.0
+    say("REGULAR PICKS", 16.0, y, 13.0, 1, 3.0, l.one)
+    line_ = "Picked from how you've been listening"
+    if heard < 10 {
+      set line_ = "Learning your taste. The more you play, the better this gets."
+    }
+    say_fit(line_, 16.0, y + 18.0, 12.0, 2, 0.4, w - 32.0, low())
+    set y = y + 44.0
+    current = -1
+    if at >= 0 and at < length(queue) {
+      set current = queue[at]
+    }
+    if length(songs) == 0 {
+      empty_page("◎", "NO MUSIC YET", "Put music files in your Music folder, and they show up here.", w / 2.0, y + 40.0, l.one)
+      set y = y + 240.0
+    } else if length(picks) > 0 {
+      n = picks[0]
+      s = songs[n]
+      card = min(w - 32.0, 620.0)
+      high_ = card / 1.45
+      need = "{s.key} {card} {settings.look}"
+      if need != hero_for {
+        if hero != 0 {
+          canvas.forget(hero)
+        }
+        set hero = canvas.layer(card, high_)
+        canvas.draw_on(hero)
+        cover = music.cover(s.id)
+        if cover == 0 {
+          planet(0.0, 0.0, card, high_, s.seed, l)
+        } else {
+          square(cover, 0.0, (high_ - card) / 2.0, card, s.seed, l)
+        }
+        canvas.box(0.0, 0.0, card, high_, canvas.linear(0.0, 0.0, 0.0, high_, [faint(void(), 0.0), faint(void(), 0.35), faint(void(), 0.92)]))
+        canvas.draw_on(0)
+        set hero_for = need
+      }
+      if y + high_ > 40.0 {
+        canvas.picture(hero, 16.0, y, card, high_)
+        trim_corners(16.0, y, card, high_, 14.0, void())
+        glass(16.0, y, card, high_, 14.0, l.one, 14.0, faint(void(), 0.0))
+        rows = rows_of(s.title, 22.0, 5, card - 104.0, 2)
+        base = y + high_ - 16.0
+        say_fit(s.artist, 32.0, base - 20.0, 14.0, 2, 0.4, card - 104.0, low())
+        for i in 0 to length(rows) - 1 {
+          say(rows[i], 32.0, base - 22.0 - to_real(length(rows) - i) * 27.0, 22.0, 5, 0.2, high())
+        }
+        say(reason, 32.0, base - 42.0 - to_real(length(rows)) * 27.0, 11.0, 1, 2.0, l.ink)
+        bx = 16.0 + card - 44.0
+        by = y + high_ - 44.0
+        round_button(bx, by, 28.0, l)
+        if current == n {
+          bars(bx - 11.0, by - 11.0, 22.0, time, music.playing(), void())
+        } else {
+          icon("play_arrow", bx - 16.0, by - 16.0, 32.0, void())
+        }
+        add Zone { x = 16.0, y = y, w = card, h = high_, what = "hero", n = n } to making
+      }
+      set y = y + high_ + 10.0
+      // Two rows of picks that move sideways.
+      count = length(picks) - 1
+      columns = (count + 1) / 2
+      set limits["picks"] = max(0.0, to_real(columns) * 246.0 + 22.0 - w)
+      left = 16.0 - (scrolls["picks"] else 0.0)
+      for i in 1 to count {
+        x = left + to_real((i - 1) / 2) * 246.0
+        ty = y + to_real((i - 1) mod 2) * 74.0
+        if x < w and x + 236.0 > 0.0 {
+          p = songs[picks[i]]
+          active = picks[i] == current
+          color = faint(l.one, 0.35)
+          title_ = high()
+          if active {
+            set color = l.one
+            set title_ = l.one
+          }
+          glass(x, ty, 236.0, 64.0, 8.0, color, 0.0, faint(panel(), 0.8))
+          send self.want(picks[i], false)
+          show_art(arts["s{p.art}"] else 0, x + 6.0, ty + 6.0, 52.0, 8.0, panel())
+          if active {
+            canvas.box(x + 6.0, ty + 6.0, 52.0, 52.0, faint(void(), 0.55))
+            bars(x + 23.0, ty + 23.0, 18.0, time, music.playing(), l.one)
+          }
+          say_fit(p.title, x + 68.0, ty + 13.0, 14.0, 3, 0.3, 158.0, title_)
+          say_fit(p.artist, x + 68.0, ty + 34.0, 12.0, 2, 0.4, 158.0, low())
+          add Zone { x = x, y = ty, w = 236.0, h = 64.0, what = "pick", n = picks[i] } to making
+        }
+      }
+      add Zone { x = 0.0, y = y, w = w, h = 140.0, what = "picks", n = 0 } to strips
+      set y = y + 154.0
+    }
+    // Quick ways to other places.
+    chip("▤ FULL LIBRARY", 16.0, y, false, l.one)
+    add Zone {
+      x = 16.0,
+      y = y - 6.0,
+      w = chip_width("▤ FULL LIBRARY"),
+      h = 42.0,
+      what = "library",
+      n = 0,
+    } to making
+    set y = y + 44.0
+    // The lists.
+    set y = y + 18.0
+    say("PLAYLISTS", 16.0, y, 13.0, 1, 3.0, l.one)
+    set y = y + 28.0
+    set limits["lists"] = max(0.0, to_real(length(smart)) * 132.0 + 20.0 - w)
+    for i in 0 to length(smart) - 1 {
+      x = 16.0 - (scrolls["lists"] else 0.0) + to_real(i) * 132.0
+      g = smart[i]
+      if x < w and x + 120.0 > 0.0 and y < bottom {
+        if length(g.songs) > 0 {
+          send self.want(g.songs[0], true)
+          show_art(arts["l{songs[g.songs[0]].art}"] else 0, x, y, 120.0, 14.0, void())
+        } else {
+          glass(x, y, 120.0, 120.0, 14.0, faint(l.one, 0.35), 0.0, faint(panel(), 0.8))
+          say_middle("✧", x + 60.0, y + 36.0, 36.0, 1, 0.0, faint(l.one, 0.5))
+        }
+        say_fit(g.title, x, y + 127.0, 13.0, 3, 0.3, 120.0, high())
+        say_fit(g.note, x, y + 145.0, 11.0, 2, 0.4, 120.0, low())
+        add Zone { x = x, y = y, w = 120.0, h = 160.0, what = "smart", n = i } to making
+      }
+    }
+    add Zone { x = 0.0, y = y, w = w, h = 160.0, what = "lists", n = 0 } to strips
+    set y = y + 170.0
+    // Songs that were pinned.
+    some = false
+    for k in pins {
+      if has(index, k) {
+        if not some {
+          set some = true
+          set y = y + 18.0
+          say("PINNED SONGS", 16.0, y, 13.0, 1, 3.0, l.one)
+          set y = y + 26.0
+        }
+        if y < bottom and y + 64.0 > 56.0 {
+          send self.want(index[k], false)
+          draw_row(songs[index[k]], arts, y, w, index[k] == current, music.playing(), time, l)
+          add Zone { x = 0.0, y = y, w = w, h = 64.0, what = "song", n = index[k] } to making
+        }
+        set y = y + 64.0
+      }
+    }
+    if not some and length(songs) > 0 {
+      say_fit("Tip: long-press any song to pin it here.", 16.0, y + 10.0, 12.0, 2, 0.4, w - 32.0, low())
+      set y = y + 36.0
+    }
+    set limits["home"] = max(0.0, y + 16.0 - top - (bottom - 56.0))
+    canvas.everywhere()
+    send self.cover_edges(56.0, bottom, h)
+    send self.front(w, h)
+  }
+
+  // Zones that scrolled out of their part of the screen don't count there.
+  on cover_edges(from: real, until: real, h: real) {
+    kept = [] of Zone
+    for z in making {
+      if z.y + z.h <= from or z.y >= from {
+        if z.y < until {
+          add z to kept
+        }
+      } else if z.y + z.h > from {
+        add Zone { x = z.x, y = from, w = z.w, h = z.y + z.h - from, what = z.what, n = z.n } to kept
+      }
+    }
+    set making = kept
+  }
+
+  // ---- the library ----
+
+  on draw_library(w: real, h: real) {
+    bottom = h - mini_room(length(queue))
+    icon("dashboard", 16.0, 20.0, 24.0, l.one)
+    neon("STELLAR//DISC", 52.0, 10.0, 22.0, w, l.one)
+    line_ = "{length(songs)} TRACKS"
+    say(line_, 52.0, 40.0, 11.0, 0, 2.0, low())
+    icon("settings", w - 40.0, 20.0, 24.0, low())
+    y = 68.0
+    color = faint(l.one, 0.6)
+    if searching {
+      set color = l.one
+    }
+    glass(16.0, y, w - 32.0, 42.0, 8.0, color, 0.0, faint(panel(), 0.8))
+    icon("search", 28.0, y + 12.0, 18.0, l.one)
+    if query == "" and not searching {
+      say("scan the archive…", 54.0, y + 11.0, 14.0, 0, 0.0, low())
+    } else {
+      t = query
+      // Show the end of a long search.
+      while wide(t, 14.0, 0, 0.0) > w - 130.0 and length(t) > 1 {
+        set t = part(t, 1, length(t))
+      }
+      say(t, 54.0, y + 11.0, 14.0, 0, 0.0, high())
+      if searching and time * 1.6 - to_real(floor(time * 1.6)) < 0.6 {
+        canvas.box(55.0 + wide(t, 14.0, 0, 0.0), y + 11.0, 2.0, 20.0, l.one)
+      }
+    }
+    set y = 122.0
+    x = 16.0 - (scrolls["tabs"] else 0.0)
+    names = ["SONGS", "ALBUMS", "ARTISTS", "FOLDERS", "PLAYLISTS"]
+    for i in 0 to 4 {
+      wide_ = chip_width(names[i])
+      chip(names[i], x, y, tab == i, l.one)
+      add Zone { x = x, y = y - 6.0, w = wide_, h = 42.0, what = "tab", n = i } to making
+      set x = x + wide_ + 8.0
+    }
+    set limits["tabs"] = max(0.0, x + (scrolls["tabs"] else 0.0) + 8.0 - w)
+    add Zone { x = 0.0, y = y - 6.0, w = w, h = 42.0, what = "tabs", n = 0 } to strips
+    set y = 160.0
+    head = [] of Zone
+    add Zone { x = 4.0, y = 8.0, w = 48.0, h = 48.0, what = "home", n = 0 } to head
+    add Zone { x = w - 52.0, y = 8.0, w = 48.0, h = 48.0, what = "settings", n = 0 } to head
+    add Zone { x = 16.0, y = 68.0, w = w - 32.0, h = 42.0, what = "find", n = 0 } to head
+    if query != "" {
+      icon("close", w - 46.0, 80.0, 18.0, low())
+      add Zone { x = w - 64.0, y = 66.0, w = 48.0, h = 46.0, what = "clear find", n = 0 } to head
+    }
+    for z in making {
+      add z to head
+    }
+    set making = [] of Zone
+    canvas.only(0.0, y, w, bottom - y)
+    if length(songs) == 0 {
+      empty_page("◎", "NO SIGNALS FOUND", "Put music files in your Music folder, and they show up here.", w / 2.0, y + 40.0, l.one)
+    } else if tab == 0 {
+      send self.draw_songs(w, y, bottom)
+    } else if tab == 1 {
+      send self.draw_albums(w, y, bottom)
+    } else if tab == 2 {
+      send self.draw_groups(artists, "artist", "artists", w, y, bottom)
+    } else if tab == 3 {
+      send self.draw_groups(folders, "folder", "folders", w, y, bottom)
+    } else {
+      send self.draw_groups(smart, "smart", "smart", w, y, bottom)
+    }
+    send self.cover_edges(y, bottom, h)
+    send self.add_zones(head)
+    send self.front(w, h)
+  }
+
+  on add_zones(more: list of Zone) {
+    canvas.everywhere()
+    for z in more {
+      add z to making
+    }
+  }
+
+  on draw_songs(w: real, top: real, bottom: real) {
+    y = top - (scrolls["songs"] else 0.0)
+    current = -1
+    if at >= 0 and at < length(queue) {
+      set current = queue[at]
+    }
+    if y + 42.0 > top {
+      x = 16.0 + chip_width("▶ PLAY") + 8.0
+      chip("▶ PLAY", 16.0, y + 6.0, false, l.one)
+      add Zone { x = 16.0, y = y, w = x - 24.0, h = 42.0, what = "play shown", n = 0 } to making
+      chip_icon("SHUFFLE", "shuffle", x, y + 6.0, l.one)
+      add Zone {
+        x = x,
+        y = y,
+        w = chip_width("SHUFFLE") + 22.0,
+        h = 42.0,
+        what = "mix shown",
+        n = 0,
+      } to making
+      set x = x + chip_width("SHUFFLE") + 30.0
+      t = "SORT: {order}"
+      wide_ = chip_width(t)
+      if x + wide_ > w - 16.0 {
+        set t = order
+        set wide_ = chip_width(t)
+      }
+      chip(t, w - 16.0 - wide_, y + 6.0, false, l.one)
+      add Zone { x = w - 16.0 - wide_, y = y, w = wide_, h = 42.0, what = "sort", n = 0 } to making
+    }
+    set y = y + 42.0
+    railed = order != "NEWEST" and length(shown) >= 30
+    room = w
+    if railed {
+      set room = w - 22.0
+    }
+    if length(shown) == 0 {
+      empty_page("✧", "NO SIGNAL", "Nothing here sounds like \"{query}\".", w / 2.0, y + 30.0, l.one)
+    }
+    first = max(0, floor((top - y) / 64.0))
+    for i in first to min(length(shown) - 1, first + floor((bottom - top) / 64.0) + 1) {
+      n = shown[i]
+      ry = y + to_real(i) * 64.0
+      send self.want(n, false)
+      draw_row(songs[n], arts, ry, room, n == current, music.playing(), time, l)
+      add Zone { x = 0.0, y = ry, w = room, h = 64.0, what = "song", n = n } to making
+    }
+    set limits["songs"] = max(0.0, 54.0 + to_real(length(shown)) * 64.0 - (bottom - top))
+    if railed {
+      step = min(17.0, (bottom - top - 16.0) / 27.0)
+      ry = top + (bottom - top - step * 27.0) / 2.0
+      for i in 0 to 26 {
+        color = faint(low(), 0.35)
+        if i == letter_ {
+          set color = l.one
+        } else if (starts_at[i] else -1) >= 0 {
+          set color = faint(high(), 0.8)
+        }
+        say_middle(part("#ABCDEFGHIJKLMNOPQRSTUVWXYZ", i, 1), w - 11.0, ry + to_real(i) * step + (step - 13.0) / 2.0, min(10.0, step * 0.8), 1, 0.0, color)
+      }
+      add Zone { x = w - 24.0, y = ry, w = 24.0, h = step * 27.0, what = "rail", n = 0 } to making
+      if letter_ >= 0 {
+        by = max(top + 4.0, min(bottom - 60.0, ry + to_real(letter_) * step - 28.0))
+        glass(w - 90.0, by, 56.0, 56.0, 14.0, l.one, 12.0, panel())
+        say_middle(part("#ABCDEFGHIJKLMNOPQRSTUVWXYZ", letter_, 1), w - 62.0, by + 10.0, 28.0, 1, 0.0, l.one)
+      }
+    }
+  }
+
+  on draw_albums(w: real, top: real, bottom: real) {
+    columns = max(1, floor((w - 20.0) / 162.0))
+    side = (w - 32.0 - to_real(columns - 1) * 12.0) / to_real(columns)
+    step = side + 62.0
+    y = top + 16.0 - (scrolls["albums"] else 0.0)
+    for i in 0 to length(albums) - 1 {
+      ry = y + to_real(i / columns) * step
+      if ry > bottom {
+        stop
+      }
+      if ry + step < top {
+        skip
+      }
+      x = 16.0 + to_real(i mod columns) * (side + 12.0)
+      g = albums[i]
+      glass(x, ry, side, step - 12.0, 14.0, faint(l.one, 0.45), 0.0, faint(panel(), 0.8))
+      send self.want(g.songs[0], true)
+      show_art(arts["l{songs[g.songs[0]].art}"] else 0, x + 8.0, ry + 8.0, side - 16.0, 8.0, panel())
+      say_fit(g.title, x + 8.0, ry + side - 3.0, 14.0, 3, 0.3, side - 16.0, high())
+      say_fit(g.note, x + 8.0, ry + side + 18.0, 12.0, 2, 0.4, side - 16.0, low())
+      add Zone { x = x, y = ry, w = side, h = step - 12.0, what = "album", n = i } to making
+    }
+    rows = (length(albums) + columns - 1) / columns
+    set limits["albums"] = max(0.0, 20.0 + to_real(rows) * step - (bottom - top))
+  }
+
+  on draw_groups(list_: list of Group, what: text, where: text, w: real, top: real, bottom: real) {
+    y = top - (scrolls[where] else 0.0)
+    if what == "smart" {
+      say("SMART ORBITS", 16.0, y + 14.0, 11.0, 1, 2.0, low())
+      set y = y + 36.0
+    }
+    for i in max(0, floor((top - y) / 64.0)) to length(list_) - 1 {
+      ry = y + to_real(i) * 64.0
+      if ry > bottom {
+        stop
+      }
+      g = list_[i]
+      color = high()
+      if what == "smart" {
+        set color = l.ink
+      }
+      if length(g.songs) > 0 {
+        send self.want(g.songs[0], false)
+        art = songs[g.songs[0]].art
+        if what == "artist" {
+          show_round(arts["s{art}"] else 0, 16.0, ry + 8.0, 48.0)
+        } else {
+          show_art(arts["s{art}"] else 0, 16.0, ry + 8.0, 48.0, 8.0, void())
+        }
+      } else {
+        glass(16.0, ry + 8.0, 48.0, 48.0, 8.0, faint(l.one, 0.35), 0.0, faint(panel(), 0.8))
+        say_middle("✧", 40.0, ry + 20.0, 18.0, 1, 0.0, faint(l.one, 0.5))
+      }
+      say_fit(g.title, 76.0, ry + 11.0, 15.0, 3, 0.3, w - 92.0, color)
+      say_fit(g.note, 76.0, ry + 34.0, 12.0, 0, 0.0, w - 92.0, low())
+      add Zone { x = 0.0, y = ry, w = w, h = 64.0, what = what, n = i } to making
+    }
+    set limits[where] = max(0.0, y - top + (scrolls[where] else 0.0) + to_real(length(list_)) * 64.0 + 12.0 - (bottom - top))
+  }
+
+  // An album, artist, folder or list.
+  on draw_group(w: real, h: real) {
+    bottom = h - mini_room(length(queue))
+    current = -1
+    if at >= 0 and at < length(queue) {
+      set current = queue[at]
+    }
+    top = 116.0
+    canvas.only(0.0, top, w, bottom - top)
+    y = top - (scrolls["group"] else 0.0)
+    if length(group.songs) == 0 {
+      if group.key == "smart:hearts" {
+        empty_page("♡", "NO FAVOURITES YET", "Tap ♥ in Now Playing or the notification, and the song lands here.", w / 2.0, y + 40.0, l.one)
+      } else {
+        empty_page("✧", "NOTHING HERE YET", "Play some music and this fills up.", w / 2.0, y + 40.0, l.one)
+      }
+    }
+    for i in max(0, floor((top - y) / 64.0)) to length(group.songs) - 1 {
+      ry = y + to_real(i) * 64.0
+      if ry > bottom {
+        stop
+      }
+      n = group.songs[i]
+      send self.want(n, false)
+      draw_row(songs[n], arts, ry, w, n == current, music.playing(), time, l)
+      add Zone { x = 0.0, y = ry, w = w, h = 64.0, what = "song", n = n } to making
+    }
+    set limits["group"] = max(0.0, to_real(length(group.songs)) * 64.0 + 12.0 - (bottom - top))
+    canvas.everywhere()
+    icon("arrow_back", 16.0, 20.0, 24.0, high())
+    neon(group.title, 52.0, 8.0, 18.0, w - 68.0, l.one)
+    note = "{length(group.songs)} tracks"
+    if starts(group.key, "ALBUM") {
+      set note = "{note} · {group.note}"
+    }
+    say_fit(note, 52.0, 34.0, 12.0, 2, 0.4, w - 68.0, low())
+    head = [] of Zone
+    add Zone { x = 0.0, y = 4.0, w = 100.0, h = 56.0, what = "back", n = 0 } to head
+    if length(group.songs) > 0 {
+      chip("▶ PLAY", 16.0, 68.0, false, l.one)
+      x = 24.0 + chip_width("▶ PLAY")
+      add Zone { x = 16.0, y = 62.0, w = x - 24.0, h = 42.0, what = "play group", n = 0 } to head
+      chip_icon("SHUFFLE", "shuffle", x, 68.0, l.one)
+      add Zone {
+        x = x,
+        y = 62.0,
+        w = chip_width("SHUFFLE") + 22.0,
+        h = 42.0,
+        what = "mix group",
+        n = 0,
+      } to head
+    }
+    send self.cover_edges(top, bottom, h)
+    send self.add_zones(head)
+    send self.front(w, h)
+  }
+
+  // The small player at the bottom.
+  on draw_mini(w: real, h: real) {
+    if at < 0 or at >= length(queue) {
+      return
+    }
+    n = queue[at]
+    s = songs[n]
+    y = h - 74.0
+    wide_ = w - 24.0
+    glass(12.0, y, wide_, 66.0, 14.0, l.one, 14.0, faint(panel(), 0.94))
+    place = begin_at
+    if not waiting {
+      set place = music.position()
+    }
+    done = max(0.0, min(1.0, place / max(1.0, s.seconds)))
+    canvas.box(26.0, y, wide_ - 14.0, 2.0, faint(l.one, 0.15))
+    canvas.box(26.0, y, (wide_ - 14.0) * done, 2.0, canvas.linear(26.0, 0.0, 26.0 + max(1.0, (wide_ - 14.0) * done), 0.0, [l.two, l.one]))
+    send self.want(n, false)
+    show_art(arts["s{s.art}"] else 0, 22.0, y + 12.0, 44.0, 8.0, panel())
+    say_fit(s.title, 78.0, y + 13.0, 14.0, 3, 0.3, wide_ - 174.0, high())
+    say_fit(s.artist, 78.0, y + 35.0, 12.0, 2, 0.4, wide_ - 174.0, low())
+    what = "play_arrow"
+    if music.playing() {
+      set what = "pause"
+    }
+    icon(what, w - 107.0, y + 18.0, 30.0, l.one)
+    icon("skip_next", w - 56.0, y + 21.0, 24.0, high())
+    add Zone { x = 12.0, y = y, w = wide_, h = 66.0, what = "mini", n = 0 } to making
+    add Zone { x = w - 116.0, y = y, w = 48.0, h = 66.0, what = "mini play", n = 0 } to making
+    add Zone { x = w - 68.0, y = y, w = 56.0, h = 66.0, what = "mini next", n = 0 } to making
+  }
+
+  // ---- now playing ----
+
+  on draw_player(w: real, h: real, off: real) {
+    set making = [] of Zone
+    set strips = [] of Zone
+    horizon = floor_at(h)
+    canvas.picture(dusk, 0.0, off, w, h)
+    draw_stars(stars, off, w, h, horizon, sun_size(w, h), space, l)
+    moving_sunset(off, w, h, horizon, space, l)
+    middle = w / 2.0
+    icon("keyboard_arrow_down", 32.0, off + 16.0, 32.0, high())
+    add Zone { x = 20.0, y = off + 4.0, w = 56.0, h = 56.0, what = "close player", n = 0 } to making
+    say_middle("NOW PLAYING", middle - 12.0, off + 14.0, 12.0, 1, 4.0, l.one)
+    if at < 0 or at >= length(queue) {
+      say_middle("NO SIGNAL", middle, off + h / 2.0, 22.0, 4, 0.4, high())
+      send self.over(w, h)
+      return
+    }
+    line_ = "TRACK {at + 1} / {length(queue)}"
+    if rotating {
+      set line_ = "∞ ROTATION · {at + 1} / {length(queue)}"
+    }
+    say_middle(line_, middle - 12.0, off + 35.0, 10.0, 0, 2.0, low())
+    n = queue[at]
+    s = songs[n]
+    if has(hearted, s.key) {
+      icon("favorite", w - 108.0, off + 20.0, 24.0, l.ink)
+    } else {
+      icon("favorite_border", w - 108.0, off + 20.0, 24.0, high())
+    }
+    icon("queue_music", w - 60.0, off + 20.0, 24.0, high())
+    add Zone { x = w - 120.0, y = off + 8.0, w = 48.0, h = 48.0, what = "heart", n = n } to making
+    add Zone { x = w - 72.0, y = off + 8.0, w = 56.0, h = 48.0, what = "queue", n = 0 } to making
+    // On a wide screen the disc is on the left and the rest on the right.
+    sideways = w > h
+    left = 24.0
+    room = w - 48.0
+    low_ = off + h - 300.0
+    disc_x = middle
+    disc_top = off + 64.0
+    disc_room = min(room, low_ - disc_top)
+    disc_y = (disc_top + low_) / 2.0
+    if sideways {
+      set room = (w - 68.0) / 2.0
+      set left = 44.0 + room
+      set low_ = off + max(60.0, (h - 292.0) / 2.0 + 24.0)
+      set disc_x = 24.0 + room / 2.0
+      set disc_room = min(room, h - 90.0)
+      set disc_y = off + 60.0 + (h - 76.0) / 2.0
+    }
+    set disc_room = max(80.0, disc_room)
+    add Zone {
+      x = disc_x - room / 2.0,
+      y = disc_top,
+      w = room,
+      h = max(80.0, disc_y * 2.0 - disc_top * 2.0),
+      what = "disc",
+      n = n,
+    } to making
+    r = disc_room * 0.43 * (1.0 - 0.12 * min(1.0, abs(slide) / w)) * (1.0 - gone * 0.25)
+    if gone < 1.0 {
+      send self.draw_disc(n, disc_x + slide, disc_y + gone * gone * h, r)
+    }
+    send self.draw_controls(n, left, room, low_)
+    send self.over(w, h)
+  }
+
+  on draw_disc(n: whole, x: real, y: real, r: real) {
+    s = songs[n]
+    breath = 0.75 + 0.125 * (1.0 + sin(time * 128.6))
+    energy = (breath - 0.75) * 2.0 * live
+    disc = r * 0.8
+    // The record is drawn once for each song, and then only turned.
+    full = max(40.0, floor_real(min(canvas.width(), canvas.height()) * 0.4))
+    need = "{s.key} {full} {settings.look}"
+    if need != record_for {
+      if record != 0 {
+        canvas.forget(record)
+      }
+      set record = canvas.layer(full * 2.0 + 4.0, full * 2.0 + 4.0)
+      canvas.draw_on(record)
+      draw_record(music.cover(s.id), full + 2.0, full, l)
+      canvas.draw_on(0)
+      set record_for = need
+    }
+    canvas.glow(x, y, r * 1.12, faint(l.one, 0.3 + 0.2 * energy))
+    if live > 0.0 {
+      for k in 0 to 1 {
+        p = time / 2.6 + to_real(k) * 0.5
+        set p = p - to_real(floor(p))
+        canvas.ring(x, y, disc * (1.02 + 0.2 * p), 1.5 + 2.0 * energy, faint(l.one, (1.0 - p) * 0.4 * live))
+      }
+    }
+    orbit_ = r * 0.96
+    canvas.ring(x, y, orbit_, 1.0, faint(l.one, 0.18))
+    comet = turn * 1.6
+    for i in 0 to 5 {
+      canvas.new_path()
+      canvas.arc_to(x, y, orbit_ - 0.5, comet - to_real(i + 1) * 7.0, 7.0)
+      canvas.stroke(2.5 - to_real(i) * 0.3, faint(l.one, 0.5 * (1.0 - to_real(i) / 6.0)))
+    }
+    cx = x + cos(comet) * (orbit_ - 0.5)
+    cy = y + sin(comet) * (orbit_ - 0.5)
+    canvas.circle(cx, cy, 7.0, faint(l.one, 0.35))
+    canvas.circle(cx, cy, 3.0, canvas.color(255, 255, 255))
+    canvas.disc(record, x, y, disc, turn)
+    canvas.ring(x, y, disc * 1.015 + 3.0, 6.0, faint(l.one, 0.22 + 0.3 * energy))
+    canvas.circle(x, y, r * 0.05, void())
+    canvas.ring(x, y, r * 0.05, 1.0, faint(l.one, 0.7))
+  }
+
+  // Title, chips, bars, the slider and the buttons.
+  on draw_controls(n: whole, left: real, room: real, top: real) {
+    s = songs[n]
+    middle = left + room / 2.0
+    playing = music.playing()
+    // A long title goes round.
+    long = wide(s.title, 22.0, 4, 0.3)
+    if long <= room {
+      say_middle(s.title, middle, top, 22.0, 4, 0.3, high())
+    } else {
+      gap = room / 3.0
+      p = time * 30.0 / (long + gap)
+      shift = (p - to_real(floor(p))) * (long + gap) - 40.0
+      if shift < 0.0 {
+        set shift = 0.0
+      }
+      canvas.only(left, top - 4.0, room, 40.0)
+      say(s.title, left - shift, top, 22.0, 4, 0.3, high())
+      say(s.title, left - shift + long + gap, top, 22.0, 4, 0.3, high())
+      canvas.everywhere()
+    }
+    t = fit("{s.artist}  //  {s.album}", 13.0, 0, 0.3, room)
+    say_middle(t, middle, top + 32.0, 13.0, 0, 0.3, l.ink)
+    // The chips.
+    y = top + 62.0
+    sleeping = "SLEEP"
+    if sleep_end {
+      set sleeping = "END OF TRACK"
+    } else if sleep_at > 0 {
+      set sleeping = clock_text(to_real(max(0, sleep_at - clock.now())) / 1000.0)
+    }
+    pace = "{to_real(round(speed * 100.0)) / 100.0}×"
+    clear_ = "◐ CLEAR VIEW"
+    if clear {
+      set clear_ = "◑ CLEAR VIEW"
+    }
+    widths = chip_width(clear_) + chip_width(sleeping) + 22.0 + chip_width(pace) + 16.0
+    set limits["chips"] = max(0.0, widths - room)
+    x = middle - widths / 2.0
+    if widths > room {
+      set x = left - (scrolls["chips"] else 0.0)
+    }
+    canvas.only(left, y - 4.0, room, 40.0)
+    chip(clear_, x, y, clear, l.one)
+    add Zone { x = x, y = y - 6.0, w = chip_width(clear_), h = 42.0, what = "clear", n = 0 } to making
+    set x = x + chip_width(clear_) + 8.0
+    if sleep_at > 0 or sleep_end {
+      cut(x, y, chip_width(sleeping) + 22.0, 30.0, 8.0)
+      canvas.fill(faint(l.one, 0.25))
+    }
+    chip_icon(sleeping, "bedtime", x, y, l.one)
+    add Zone {
+      x = x,
+      y = y - 6.0,
+      w = chip_width(sleeping) + 22.0,
+      h = 42.0,
+      what = "sleep",
+      n = 0,
+    } to making
+    set x = x + chip_width(sleeping) + 30.0
+    chip(pace, x, y, speed != 1.0, l.one)
+    add Zone { x = x, y = y - 6.0, w = chip_width(pace), h = 42.0, what = "speed", n = 0 } to making
+    canvas.everywhere()
+    add Zone { x = left, y = y - 6.0, w = room, h = 42.0, what = "chips", n = 0 } to strips
+    // Bars that dance.
+    set y = top + 104.0
+    step = (room + 3.0) / 36.0
+    level = 0.06 + 0.94 * live
+    for i in 0 to 35 {
+      k = to_real(i)
+      v = (sin((time * 3.1 + k * 0.7) * 57.3) * 0.5 + 0.5) * (sin((time * 1.7 + k * 0.23) * 57.3) * 0.5 + 0.5)
+      set v = v + 0.25 * (sin((time * 7.3 + k * 1.9) * 57.3) * 0.5 + 0.5)
+      tall = 34.0 * (0.08 + 0.92 * min(1.0, v) * level)
+      canvas.box(left + k * step, y + 34.0 - tall, step - 3.0, tall, canvas.linear(0.0, y, 0.0, y + 34.0, [l.two, l.one]))
+    }
+    // The slider.
+    set y = top + 144.0
+    long_ = s.seconds
+    place = begin_at
+    if not waiting {
+      set place = music.position()
+      if music.length() > 0.0 {
+        set long_ = music.length()
+      }
+    }
+    done = max(0.0, min(1.0, place / max(1.0, long_)))
+    if aim >= 0.0 {
+      set done = aim
+    }
+    thumb = left + 2.0 + (room - 4.0) * done
+    if thumb - left > 8.0 {
+      canvas.round_box(left, y + 14.0, thumb - left - 8.0, 16.0, 7.0, l.one)
+    }
+    if left + room - thumb > 8.0 {
+      canvas.round_box(thumb + 8.0, y + 14.0, left + room - thumb - 8.0, 16.0, 7.0, faint(l.one, 0.18))
+    }
+    if done < 0.96 {
+      canvas.circle(left + room - 8.0, y + 22.0, 2.0, l.one)
+    }
+    canvas.round_box(thumb - 2.0, y, 4.0, 44.0, 2.0, l.one)
+    add Zone { x = left, y = y, w = room, h = 44.0, what = "seek", n = 0 } to making
+    say(clock_text(done * long_), left, y + 48.0, 12.0, 0, 0.0, low())
+    t2 = clock_text(long_)
+    say(t2, left + room - wide(t2, 12.0, 0, 0.0), y + 48.0, 12.0, 0, 0.0, low())
+    // The buttons.
+    set y = top + 256.0
+    round_button(middle, y, 40.0, l)
+    what = "play_arrow"
+    if playing {
+      set what = "pause"
+    }
+    icon(what, middle - 21.0, y - 21.0, 42.0, void())
+    add Zone { x = middle - 42.0, y = y - 42.0, w = 84.0, h = 84.0, what = "play", n = 0 } to making
+    far = room / 2.0 - 24.0
+    near_ = (far + 40.0) / 2.0 + 4.0
+    mixing = low()
+    if shuffle {
+      set mixing = l.one
+    }
+    icon("shuffle", middle - far - 12.0, y - 12.0, 24.0, mixing)
+    icon("skip_previous", middle - near_ - 19.0, y - 19.0, 38.0, high())
+    icon("skip_next", middle + near_ - 19.0, y - 19.0, 38.0, high())
+    again = "repeat"
+    color = low()
+    if repeat != "off" {
+      set color = l.one
+    }
+    if repeat == "one" {
+      set again = "repeat_one"
+    }
+    icon(again, middle + far - 12.0, y - 12.0, 24.0, color)
+    names = ["shuffle", "previous", "next", "repeat"]
+    places = [middle - far, middle - near_, middle + near_, middle + far]
+    for i in 0 to 3 {
+      add Zone {
+        x = places[i] - 27.0,
+        y = y - 30.0,
+        w = 54.0,
+        h = 60.0,
+        what = names[i],
+        n = 0,
+      } to making
+    }
+  }
+
+  // ---- sheets ----
+
+  on draw_sheet(w: real, h: real) {
+    set making = [] of Zone
+    set strips = [] of Zone
+    tall = 200.0
+    if sheet == "queue" {
+      set tall = min(h - 60.0, 620.0)
+    } else if sheet == "song" {
+      set tall = 360.0
+    } else if sheet == "settings" {
+      set tall = 372.0
+    } else if sheet == "sleep" {
+      set tall = 206.0
+      if w < 440.0 {
+        set tall = 226.0
+      }
+    }
+    set tall = min(tall, h - 20.0)
+    wide_ = min(w, 640.0)
+    left = (w - wide_) / 2.0
+    canvas.box(0.0, 0.0, w, h, faint(canvas.color(0, 0, 0), 0.55 * lift))
+    y = h - tall * lift
+    canvas.round_box(left, y, wide_, tall + 28.0, 28.0, panel())
+    canvas.round_box(w / 2.0 - 16.0, y + 12.0, 32.0, 4.0, 2.0, faint(low(), 0.7))
+    add Zone { x = 0.0, y = 0.0, w = w, h = h, what = "shade", n = 0 } to making
+    add Zone { x = left, y = y, w = wide_, h = tall, what = "", n = 0 } to making
+    if sheet == "queue" {
+      send self.draw_queue(left, y, wide_, h)
+    } else if sheet == "song" {
+      send self.draw_menu(left, y, wide_)
+    } else {
+      send self.draw_options(left, y, wide_)
+    }
+    send self.finish(w, h)
+  }
+
+  on draw_queue(left: real, y: real, w: real, h: real) {
+    title = "QUEUE // {length(queue)} TRACKS"
+    if rotating {
+      set title = "QUEUE // ∞ RANDOM ROTATION"
+    }
+    say(title, left + 16.0, y + 28.0, 14.0, 1, 3.0, l.one)
+    ty = y + 54.0
+    if rotating and length(queue) > 0 {
+      say("{at} PLAYED", left + 16.0, ty, 11.0, 0, 2.0, low())
+      ahead = "{length(queue) - at - 1} AHEAD"
+      say(ahead, left + w - 16.0 - wide(ahead, 11.0, 0, 2.0), ty, 11.0, 0, 2.0, l.one)
+      one = (w - 32.0) / to_real(length(queue))
+      canvas.round_box(left + 16.0, ty + 20.0, w - 32.0, 6.0, 3.0, faint(l.one, 0.35))
+      canvas.box(left + 16.0, ty + 20.0, one * to_real(at), 6.0, between(panel(), low(), 0.5))
+      canvas.box(left + 16.0 + one * to_real(at), ty + 20.0, max(2.0, one), 6.0, l.one)
+      set ty = ty + 34.0
+    }
+    say_fit("Use the arrows to reorder, ✕ to remove.", left + 16.0, ty, 12.0, 2, 0.4, w - 32.0, low())
+    top = ty + 24.0
+    canvas.only(left, top, w, h - top)
+    first = top - (scrolls["sheet"] else 0.0)
+    rows = [] of Zone
+    for i in max(0, floor((top - first) / 64.0)) to length(queue) - 1 {
+      ry = first + to_real(i) * 64.0
+      if ry > h {
+        stop
+      }
+      n = queue[i]
+      s = songs[n]
+      send self.want(n, false)
+      if i == at {
+        canvas.box(left, ry, w, 64.0, faint(l.one, 0.08))
+      }
+      show_art(arts["s{s.art}"] else 0, left + 16.0, ry + 8.0, 48.0, 8.0, panel())
+      color = high()
+      if i == at {
+        set color = l.one
+        canvas.box(left + 16.0, ry + 8.0, 48.0, 48.0, faint(void(), 0.55))
+        bars(left + 31.0, ry + 23.0, 18.0, time, music.playing(), l.one)
+      }
+      say_fit(s.title, left + 76.0, ry + 11.0, 15.0, 3, 0.3, w - 200.0, color)
+      say_fit(s.artist, left + 76.0, ry + 34.0, 13.0, 2, 0.4, w - 200.0, low())
+      add Zone { x = left, y = ry, w = w - 118.0, h = 64.0, what = "queue song", n = i } to rows
+      x = left + w - 44.0
+      if i != at {
+        icon("close", x + 6.0, ry + 20.0, 24.0, low())
+        add Zone { x = x, y = ry, w = 40.0, h = 64.0, what = "queue remove", n = i } to rows
+      }
+      if i < length(queue) - 1 {
+        icon("keyboard_arrow_down", x - 30.0, ry + 20.0, 24.0, low())
+        add Zone { x = x - 36.0, y = ry, w = 36.0, h = 64.0, what = "queue down", n = i } to rows
+      }
+      if i > 0 {
+        icon("keyboard_arrow_up", x - 66.0, ry + 20.0, 24.0, low())
+        add Zone { x = x - 72.0, y = ry, w = 36.0, h = 64.0, what = "queue up", n = i } to rows
+      }
+    }
+    set limits["sheet"] = max(0.0, to_real(length(queue)) * 64.0 + 16.0 - (h - top))
+    if (scrolls["sheet"] else 0.0) > limits["sheet"] {
+      set scrolls["sheet"] = limits["sheet"]
+    }
+    canvas.everywhere()
+    for z in rows {
+      if z.y + z.h > top {
+        up = max(0.0, top - z.y)
+        add Zone { x = z.x, y = z.y + up, w = z.w, h = z.h - up, what = z.what, n = z.n } to making
+      }
+    }
+  }
+
+  on draw_menu(left: real, y: real, w: real) {
+    if sheet_song < 0 or sheet_song >= length(songs) {
+      set sheet = ""
+      return
+    }
+    s = songs[sheet_song]
+    send self.want(sheet_song, false)
+    show_art(arts["s{s.art}"] else 0, left + 20.0, y + 30.0, 48.0, 8.0, panel())
+    say_fit(s.title, left + 80.0, y + 34.0, 16.0, 3, 0.3, w - 100.0, high())
+    say_fit(s.artist, left + 80.0, y + 57.0, 13.0, 2, 0.4, w - 100.0, low())
+    names = [
+      "♥ Add to Favourites",
+      "Play next",
+      "Add to queue",
+      "Pin to home",
+      "Delete from phone",
+    ]
+    acts = ["menu heart", "menu next", "menu last", "menu pin", "menu delete"]
+    for i in 0 to 4 {
+      t = names[i]
+      color = high()
+      if i == 0 and has(hearted, s.key) {
+        set t = "♥ Remove from Favourites"
+      } else if i == 3 and has(pins, s.key) {
+        set t = "Unpin from home"
+      } else if i == 4 {
+        set color = red()
+        if not on_phone() {
+          set t = "Move to the trash"
+        }
+      }
+      ry = y + 92.0 + to_real(i) * 50.0
+      say(t, left + 20.0, ry + 14.0, 15.0, 2, 0.4, color)
+      add Zone { x = left, y = ry, w = w, h = 50.0, what = acts[i], n = 0 } to making
+    }
+  }
+
+  on draw_options(left: real, y: real, w: real) {
+    x = left + 20.0
+    cy = y + 66.0
+    names = [] of text
+    acts = [] of text
+    numbers = [] of whole
+    lit = -1
+    title = "SLEEP TIMER"
+    note = "Music fades out over the last 15 seconds."
+    if sheet == "sleep" {
+      for m in [15, 30, 45, 60, 90] {
+        add "{m} MIN" to names
+        add "sleep for" to acts
+        add m to numbers
+      }
+      add "END OF TRACK" to names
+      add "sleep for" to acts
+      add -1 to numbers
+      if sleep_end {
+        set lit = 5
+      }
+      if sleep_end or sleep_at > 0 {
+        add "CANCEL TIMER" to names
+        add "sleep for" to acts
+        add 0 to numbers
+      }
+    } else if sheet == "speed" {
+      set title = "PLAYBACK SPEED"
+      set note = "Handy for podcasts and audiobooks. Pitch stays natural."
+      for m in [50, 75, 100, 125, 150, 175, 200] {
+        if m == round(speed * 100.0) {
+          set lit = length(names)
+        }
+        add "{to_real(m) / 100.0}×" to names
+        add "speed at" to acts
+        add m to numbers
+      }
+    } else if sheet == "delete" {
+      set title = "DELETE FILE"
+      set note = fit("\"{songs[sheet_song].title}\" goes to the trash.", 12.0, 2, 0.4, w - 40.0)
+      add "DELETE" to names
+      add "delete" to acts
+      add 0 to numbers
+      add "CANCEL" to names
+      add "shade" to acts
+      add 0 to numbers
+    } else {
+      set title = "COLORS"
+      set note = ""
+      looks = all_looks()
+      set lit = settings.look
+      for i in 0 to length(looks) - 1 {
+        add looks[i].name to names
+        add "look" to acts
+        add i to numbers
+      }
+    }
+    say(title, x, y + 30.0, 14.0, 1, 3.0, l.one)
+    looks = all_looks()
+    for i in 0 to length(names) - 1 {
+      wide_ = chip_width(names[i])
+      color = l.one
+      if sheet == "delete" and i == 0 {
+        set color = red()
+      }
+      if acts[i] == "look" {
+        set color = looks[i].one
+        set wide_ = wide_ + 20.0
+      }
+      if x + wide_ > left + w - 16.0 {
+        set x = left + 20.0
+        set cy = cy + 38.0
+      }
+      if acts[i] == "look" {
+        cut(x + 0.5, cy + 0.5, wide_ - 1.0, 29.0, 8.0)
+        if i == lit {
+          canvas.fill(faint(color, 0.25))
+        }
+        canvas.stroke(1.0, color)
+        canvas.circle(x + 18.0, cy + 15.0, 7.0, canvas.linear(x + 11.0, cy + 8.0, x + 25.0, cy + 22.0, [looks[i].one, looks[i].two]))
+        say(names[i], x + 32.0, cy + 7.0, 12.0, 1, 2.0, high())
+      } else {
+        chip(names[i], x, cy, i == lit, color)
+      }
+      add Zone { x = x, y = cy - 4.0, w = wide_, h = 38.0, what = acts[i], n = numbers[i] } to making
+      set x = x + wide_ + 8.0
+    }
+    say_fit(note, left + 20.0, cy + 46.0, 12.0, 2, 0.4, w - 40.0, low())
+    if sheet == "settings" {
+      say("STELLAR DISC S {trim(files.packed("version.txt") else "")}", left + 20.0, cy + 52.0, 11.0, 0, 2.0, low())
+      say_fit("Made in Perigree. Stellar Disc goes on as it is.", left + 20.0, cy + 72.0, 12.0, 2, 0.4, w - 40.0, low())
+    }
+  }
+}
+
+// ---- small helpers for drawing ----
+
+fn zone_at(zones: list of Zone, x: real, y: real) -> Zone {
+  found = Zone { x = 0.0, y = 0.0, w = 0.0, h = 0.0, what = "", n = 0 }
+  for z in zones {
+    if x >= z.x and x < z.x + z.w and y >= z.y and y < z.y + z.h {
+      set found = z
+    }
+  }
+  return found
+}
+
+fn named(zones: list of Zone, what: text) -> Zone {
+  for z in zones {
+    if z.what == what {
+      return z
+    }
+  }
+  return Zone { x = 0.0, y = 0.0, w = 0.0, h = 0.0, what = "", n = 0 }
+}
+
+fn self_page(open: truth, page: text, tab: whole, in_group: truth) -> text {
+  if open {
+    return "none"
+  }
+  if in_group {
+    return "group"
+  }
+  if page == "home" {
+    return "home"
+  }
+  return ["songs", "albums", "artists", "folders", "smart"][tab]
+}
+
+fn rail_slot(words: text) -> whole {
+  if words == "" {
+    return 0
+  }
+  c = code(upper(part(words, 0, 1)))
+  if c >= 65 and c <= 90 {
+    return c - 64
+  }
+  // Accents count as their letter's neighbors: after Z, so that they don't break the order.
+  if c > 90 {
+    return 26
+  }
+  return 0
+}
+
+fn mini_room(count: whole) -> real {
+  if count > 0 {
+    return 82.0
+  }
+  return 0.0
+}
+
+// Where the floor begins behind the player.
+fn floor_at(h: real) -> real {
+  return h * 0.72
+}
+
+fn floor_real(x: real) -> real {
+  return to_real(floor(x))
+}
+
+// A cover that fills a square, or the album's planet.
+fn square(cover: whole, x: real, y: real, side: real, seed: whole, l: Look) {
+  wide_ = to_real(canvas.picture_width(cover))
+  high_ = to_real(canvas.picture_height(cover))
+  if cover == 0 or wide_ < 1.0 or high_ < 1.0 {
+    planet(x, y, side, side, seed, l)
+    return
+  }
+  scale = side / min(wide_, high_)
+  canvas.picture(cover, x - (wide_ * scale - side) / 2.0, y - (high_ * scale - side) / 2.0, wide_ * scale, high_ * scale)
+}
+
+// A cover with two corners cut off, or a dark place where it will be.
+fn show_art(picture: whole, x: real, y: real, size: real, corner: real, behind: whole) {
+  if picture == 0 {
+    cut(x, y, size, size, corner)
+    canvas.fill(faint(hex(1708600), 0.8))
+    return
+  }
+  canvas.picture(picture, x, y, size, size)
+  trim_corners(x, y, size, size, corner, behind)
+}
+
+fn show_round(picture: whole, x: real, y: real, size: real) {
+  if picture == 0 {
+    canvas.circle(x + size / 2.0, y + size / 2.0, size / 2.0, faint(hex(1708600), 0.8))
+  } else {
+    canvas.disc(picture, x + size / 2.0, y + size / 2.0, size / 2.0, 0.0)
+  }
+}
+
+fn chip_icon(words: text, name: text, x: real, y: real, color: whole) {
+  w = chip_width(words) + 22.0
+  cut(x + 0.5, y + 0.5, w - 1.0, 29.0, 8.0)
+  canvas.stroke(1.0, faint(color, 0.5))
+  icon(name, x + 13.0, y + 7.0, 16.0, color)
+  say(words, x + 36.0, y + 7.0, 12.0, 1, 2.0, color)
+}
+
+fn draw_row(s: Song, arts: table of text to whole, y: real, w: real, active: truth, playing: truth, time: real, l: Look) {
+  color = high()
+  if active {
+    canvas.box(0.0, y, w, 64.0, faint(l.one, 0.08))
+    set color = l.one
+  }
+  show_art(arts["s{s.art}"] else 0, 16.0, y + 8.0, 48.0, 8.0, void())
+  if active {
+    canvas.box(16.0, y + 8.0, 48.0, 48.0, faint(void(), 0.55))
+    bars(31.0, y + 23.0, 18.0, time, playing, l.one)
+  }
+  t = clock_text(s.seconds)
+  time_wide = to_real(length(t)) * 7.2
+  say_fit(s.title, 76.0, y + 11.0, 15.0, 3, 0.3, w - 100.0 - time_wide, color)
+  say_fit(s.artist, 76.0, y + 34.0, 13.0, 2, 0.4, w - 100.0 - time_wide, low())
+  say(t, w - 16.0 - time_wide, y + 24.0, 12.0, 0, 0.0, low())
+}
+
+// The record of a song: black with grooves, light that turns with it, and the cover in the middle.
+fn draw_record(cover: whole, c: real, r: real, l: Look) {
+  white = canvas.color(255, 255, 255)
+  canvas.clear(hex(526095))
+  canvas.circle(c, c, r, canvas.radial(c, c, r, [hex(1709616), hex(526095)]))
+  for i in 0 to 19 {
+    much = 0.03
+    if i mod 4 == 0 {
+      set much = 0.07
+    }
+    canvas.ring(c, c, r * (0.47 + to_real(i) * 0.026), 0.6, faint(white, much))
+  }
+  clear_ = faint(l.one, 0.0)
+  canvas.ring(c, c, r * 0.98, r * 0.5, canvas.sweep(c, c, 0.0, [
+    clear_,
+    faint(l.one, 0.22),
+    clear_,
+    faint(l.ink, 0.0),
+    faint(l.ink, 0.16),
+    faint(l.ink, 0.0),
+    clear_,
+  ]))
+  label = r * 0.42
+  if cover != 0 {
+    canvas.disc(cover, c, c, label, 0.0)
+  } else {
+    canvas.circle(c, c, label, canvas.radial(c, c, label, [between(l.one, canvas.color(0, 0, 0), 0.55), hex(723224)]))
+    star = label * 0.6
+    canvas.circle(c, c, star, canvas.radial(c, c, star, [
+      white,
+      faint(between(l.one, white, 0.4), 0.8),
+      faint(l.one, 0.25),
+      faint(l.one, 0.0),
+    ]))
+    for i in 0 to 1 {
+      canvas.new_path()
+      canvas.move_to(c - label, c)
+      if i == 0 {
+        canvas.curve_to(c, c - label * 0.13, c + label, c)
+        canvas.curve_to(c, c + label * 0.13, c - label, c)
+      } else {
+        canvas.new_path()
+        canvas.move_to(c, c - label)
+        canvas.curve_to(c + label * 0.13, c, c, c + label)
+        canvas.curve_to(c - label * 0.13, c, c, c - label)
+      }
+      canvas.close_path()
+      canvas.fill(faint(white, 0.75))
+    }
+  }
+  canvas.ring(c, c, label, 2.0, canvas.sweep(c, c, 0.0, [l.one, l.two, l.one]))
+  canvas.ring(c, c, r, 3.0, canvas.sweep(c, c, 0.0, [l.one, l.two, l.one]))
+}
+
+mission {
+  disc = launch Disc
+  link canvas.frame -> disc.frame
+  link canvas.touched -> disc.touched
+  link canvas.moved -> disc.moved
+  link canvas.released -> disc.released
+  link canvas.scrolled -> disc.wheel
+  link canvas.typed -> disc.typed
+  link canvas.pressed -> disc.key
+  link clock.rang -> disc.rang
+  link music.allowed -> disc.answer
+  link music.finished -> disc.finished
+  link music.removed -> disc.removed
+  link music.next -> disc.next
+  link music.previous -> disc.previous
+  link music.pressed -> disc.pressed
+  link phone.hidden -> disc.hidden
+  link phone.shown -> disc.shown_again
+  link phone.back -> disc.back
+  canvas.window(412.0, 880.0)
+  send disc.begin()
+}

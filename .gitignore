@@ -1,0 +1,8 @@
+out/
+bin/
+*.apk
+*.exe
+*.jks
+*.p12
+*.key
+pack/version.txt

@@ -1,0 +1,444 @@
+// The library: songs, how they are grouped, and what is known about your taste.
+
+shape Song {
+  id: whole
+  // What stays the same between two starts: the phone's own number, or the file.
+  key: text
+  title: text
+  artist: text
+  album: text
+  seconds: real
+  added: whole
+  track: whole
+  folder: text
+  // For searching, and which picture and planet it has.
+  all: text
+  art: text
+  seed: whole
+}
+
+shape Group {
+  key: text
+  title: text
+  note: text
+  songs: list of whole
+}
+
+// How often a song was heard: plays, finished, skipped, last time, and at which part
+// of the day. 'when' and 'worth' are the last 20 times.
+shape Taste {
+  plays: whole
+  full: whole
+  skips: whole
+  last: whole
+  seconds: whole
+  hours: list of whole
+  when: list of whole
+  worth: list of real
+}
+
+shape Known {
+  key: text
+  taste: Taste
+}
+
+shape Dealt {
+  cards: list of whole
+  deck: list of whole
+}
+
+fn no_taste() -> Taste {
+  return Taste {
+    plays = 0,
+    full = 0,
+    skips = 0,
+    last = 0,
+    seconds = 0,
+    hours = [0, 0, 0, 0],
+    when = [] of whole,
+    worth = [] of real,
+  }
+}
+
+fn seed_of(words: text) -> whole {
+  h = 7
+  for l in letters(words) {
+    set h = (h * 31 + code(l)) mod 1000000007
+  }
+  return h
+}
+
+fn known(words: text, other: text) -> text {
+  t = trim(words)
+  if t == "" or lower(t) == "<unknown>" {
+    return other
+  }
+  return t
+}
+
+fn on_phone() -> truth {
+  where = files.full("x")
+  return starts(where, "/data/") or starts(where, "/mnt/expand/")
+}
+
+// Everything shorter than five seconds isn't a song.
+fn all_songs() -> list of Song {
+  found = [] of Song
+  phone_ = on_phone()
+  for id in music.songs() {
+    seconds = music.seconds(id)
+    if seconds < 5.0 {
+      skip
+    }
+    path = replace(music.file(id), "\\", "/")
+    title = known(music.title(id), "")
+    artist = known(music.artist(id), "")
+    // Without tags, a file is often called "artist - title", with a number in front.
+    if artist == "" {
+      set title = no_number(title)
+      gap = find(title, " - ")
+      if gap > 0 and gap < length(title) - 3 {
+        set artist = trim(part(title, 0, gap))
+        set title = trim(part(title, gap + 3, length(title)))
+      }
+    }
+    if ends(lower(artist), " - topic") {
+      set artist = trim(part(artist, 0, length(artist) - 8))
+    }
+    set title = known(title, "Unknown signal")
+    set artist = known(artist, "Unknown artist")
+    album = known(music.album(id), "Unknown album")
+    bits = split(path, "/")
+    folder = ""
+    if length(bits) > 1 {
+      set folder = part(path, 0, length(path) - length(bits[length(bits) - 1]) - 1)
+    }
+    key = path
+    if phone_ {
+      set key = "{id}"
+    }
+    art = "{album}\n{folder}"
+    if album == "Unknown album" {
+      set art = key
+    }
+    add Song {
+      id = id,
+      key = key,
+      title = title,
+      artist = artist,
+      album = album,
+      seconds = seconds,
+      added = music.added(id),
+      track = music.track(id),
+      folder = folder,
+      all = lower("{title}\n{artist}\n{album}"),
+      art = art,
+      seed = seed_of(art),
+    } to found
+  }
+  return found
+}
+
+fn no_number(words: text) -> text {
+  n = 0
+  while n < min(4, length(words)) and is_whole(part(words, n, 1)) {
+    set n = n + 1
+  }
+  if n > 0 {
+    rest = trim(part(words, n, length(words)))
+    if starts(rest, "- ") or starts(rest, ". ") {
+      return trim(part(rest, 2, length(rest)))
+    }
+  }
+  return words
+}
+
+// ---- order ----
+
+fn padded(n: whole, count: whole) -> text {
+  t = "{n}"
+  while length(t) < count {
+    set t = "0{t}"
+  }
+  return t
+}
+
+// Put songs in order by a text for each of them.
+fn in_order(songs: list of whole, by: list of text) -> list of whole {
+  keys_ = [] of text
+  for i in 0 to length(songs) - 1 {
+    add "{replace(by[i], "\n", " ")}\n{padded(i, 6)}" to keys_
+  }
+  result = [] of whole
+  for k in sort(keys_) {
+    add songs[to_whole(part(k, length(k) - 6, 6)) else 0] to result
+  }
+  return result
+}
+
+// The same for numbers, the largest first.
+fn most_first(songs: list of whole, by: list of whole) -> list of whole {
+  numbers = [] of whole
+  for i in 0 to length(songs) - 1 {
+    add by[i] * 100000 + (99999 - i) to numbers
+  }
+  sorted = sort(numbers)
+  result = [] of whole
+  for i in 1 to length(sorted) {
+    add songs[99999 - sorted[length(sorted) - i] mod 100000] to result
+  }
+  return result
+}
+
+fn mixed(songs: list of whole) -> list of whole {
+  result = songs
+  for i in 1 to length(result) - 1 {
+    k = dice.roll(0, i)
+    one = result[i]
+    set result[i] = result[k]
+    set result[k] = one
+  }
+  return result
+}
+
+fn first_of(songs: list of whole, count: whole) -> list of whole {
+  if length(songs) <= count {
+    return songs
+  }
+  result = [] of whole
+  for i in 0 to count - 1 {
+    add songs[i] to result
+  }
+  return result
+}
+
+// Take cards from a mixed deck, so that every song comes round before any comes again.
+// 'without' has the songs that are already in the queue.
+fn deal(deck: list of whole, count_all: whole, count: whole, without: list of whole) -> Dealt {
+  there = table of whole to truth
+  for n in without {
+    set there[n] = true
+  }
+  cards = [] of whole
+  left = deck
+  fresh = 0
+  while length(cards) < count and fresh < 3 {
+    if length(left) == 0 {
+      set fresh = fresh + 1
+      every = [] of whole
+      for n in 0 to count_all - 1 {
+        add n to every
+      }
+      set left = mixed(every)
+      skip
+    }
+    last = length(left) - 1
+    n = left[last]
+    remove left[last]
+    if n < count_all and not has(there, n) {
+      set there[n] = true
+      add n to cards
+    }
+  }
+  return Dealt { cards = cards, deck = left }
+}
+
+// ---- groups ----
+
+fn sort_songs(songs: list of Song, which: list of whole, how: text) -> list of whole {
+  if how == "NEWEST" {
+    times = [] of whole
+    for n in which {
+      add songs[n].added to times
+    }
+    return most_first(which, times)
+  }
+  by = [] of text
+  for n in which {
+    s = songs[n]
+    if how == "ARTIST" {
+      add lower("{s.artist}\n{s.album}\n{padded(s.track, 5)}\n{s.title}") to by
+    } else if how == "ALBUM" {
+      add lower("{padded(s.track, 5)}\n{s.title}") to by
+    } else if how == "FILE" {
+      add lower(s.key) to by
+    } else {
+      add lower(s.title) to by
+    }
+  }
+  return in_order(which, by)
+}
+
+// Songs that belong together, by "ALBUM", "ARTIST" or "FOLDER".
+fn groups_of(songs: list of Song, which: list of whole, by: text) -> list of Group {
+  place = table of text to whole
+  members = [] of Group
+  names = [] of text
+  for n in which {
+    s = songs[n]
+    key = s.artist
+    title = s.artist
+    if by == "ALBUM" {
+      set key = "{s.album}\n{s.folder}"
+      set title = s.album
+    } else if by == "FOLDER" {
+      set key = s.folder
+      bits = split(s.folder, "/")
+      set title = bits[length(bits) - 1]
+    }
+    if key == "" {
+      skip
+    }
+    if not has(place, key) {
+      set place[key] = length(members)
+      add Group { key = "{by}:{key}", title = title, note = "", songs = [] of whole } to members
+      add lower(title) to names
+    }
+    add n to members[place[key]].songs
+  }
+  numbers = [] of whole
+  for i in 0 to length(members) - 1 {
+    add i to numbers
+  }
+  result = [] of Group
+  for i in in_order(numbers, names) {
+    g = members[i]
+    how = by
+    if by == "FOLDER" {
+      set how = "FILE"
+    }
+    set g.songs = sort_songs(songs, g.songs, how)
+    count = "{length(g.songs)} tracks"
+    if by == "ALBUM" {
+      set g.note = songs[g.songs[0]].artist
+    } else if by == "FOLDER" {
+      set g.note = "{count} · {part(g.key, 7, length(g.key))}"
+    } else {
+      set g.note = count
+    }
+    add g to result
+  }
+  return result
+}
+
+// ---- taste ----
+
+fn part_of_day(time: whole) -> whole {
+  hour = date_of(time).hour
+  if hour >= 5 and hour <= 10 {
+    return 0
+  }
+  if hour >= 11 and hour <= 16 {
+    return 1
+  }
+  if hour >= 17 and hour <= 21 {
+    return 2
+  }
+  return 3
+}
+
+// What is left of 1.0 after some time: about a third after 1.0, a seventh after 2.0.
+fn fading(x: real) -> real {
+  if x > 40.0 {
+    return 0.0
+  }
+  return power(1.0 - x / 256.0, 256)
+}
+
+fn logarithm(x: real) -> real {
+  v = x
+  sum = 0.0
+  while v > 1.5 {
+    set v = v / 2.0
+    set sum = sum + 0.693147
+  }
+  y = (v - 1.0) / (v + 1.0)
+  return sum + 2.0 * (y + y * y * y / 3.0 + y * y * y * y * y / 5.0)
+}
+
+fn all_hours(t: Taste) -> whole {
+  return t.hours[0] + t.hours[1] + t.hours[2] + t.hours[3]
+}
+
+fn lately(t: Taste, now: whole, days: real) -> real {
+  sum = 0.0
+  for i in 0 to length(t.when) - 1 {
+    set sum = sum + t.worth[i] * fading(to_real(now - t.when[i]) / (days * 86400000.0))
+  }
+  return sum
+}
+
+// Regular picks: what you hear a lot lately, at this time of the day, and by artists you
+// like. Songs you skip or have just heard count less. Until there is enough to go by,
+// new songs fill the rest.
+fn picks_of(songs: list of Song, tastes: table of text to Taste, now: whole, local: whole, count: whole) -> list of whole {
+  liked = table of text to real
+  heard = 0
+  for s in songs {
+    if has(tastes, s.key) {
+      t = tastes[s.key]
+      set liked[s.artist] = (liked[s.artist] else 0.0) + lately(t, now, 30.0)
+      if t.plays > 0 {
+        set heard = heard + 1
+      }
+    }
+  }
+  most = 0.0
+  for name in keys(liked) {
+    set most = max(most, liked[name])
+  }
+  bucket = part_of_day(local)
+  day = now / 86400000
+  numbers = [] of whole
+  scores = [] of whole
+  for n in 0 to length(songs) - 1 {
+    s = songs[n]
+    v = to_real((n + 1) * 7919 * (day mod 997 + 1) mod 10007) / 10007.0 * 0.08
+    if has(tastes, s.key) {
+      t = tastes[s.key]
+      set v = v + lately(t, now, 21.0) + 0.15 * logarithm(1.0 + to_real(t.full))
+      if t.plays + t.skips > 0 {
+        set v = v - 0.35 * to_real(t.skips) / to_real(t.plays + t.skips)
+      }
+      if all_hours(t) > 0 {
+        set v = v + 0.3 * to_real(t.hours[bucket]) / to_real(all_hours(t))
+      }
+      if now - t.last < 2700000 {
+        set v = v - 0.8
+      }
+    }
+    if most > 0.0 and s.artist != "Unknown artist" {
+      set v = v + 0.25 * max(0.0, (liked[s.artist] else 0.0) / most)
+    }
+    add n to numbers
+    add round((v + 100.0) * 100000.0) to scores
+  }
+  ranked = most_first(numbers, scores)
+  if heard >= 5 {
+    return first_of(ranked, count)
+  }
+  result = first_of(ranked, count / 2)
+  for n in sort_songs(songs, numbers, "NEWEST") {
+    if length(result) < count and not has(result, n) {
+      add n to result
+    }
+  }
+  return result
+}
+
+fn reason_for(t: Taste, s: Song, now: whole, local: whole) -> text {
+  if t.plays == 0 {
+    if now - s.added < 1209600000 {
+      return "NEW IN YOUR LIBRARY"
+    }
+    return "SOMETHING DIFFERENT"
+  }
+  if t.full >= 5 {
+    return "PLAYED {t.plays} TIMES"
+  }
+  bucket = part_of_day(local)
+  if t.hours[bucket] * 2 >= all_hours(t) {
+    return "YOUR {["MORNING", "AFTERNOON", "EVENING", "LATE NIGHT"][bucket]} GO-TO"
+  }
+  return "BACK IN ROTATION"
+}

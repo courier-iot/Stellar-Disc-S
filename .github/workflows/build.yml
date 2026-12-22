@@ -1,0 +1,81 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Always this Perigree, so that a newer one can't change anything here by surprise.
+      PERIGREE: v0.25.0
+    steps:
+      - uses: actions/checkout@v5
+      - name: Get Perigree
+        run: |
+          mkdir -p bin
+          if ! curl -fsSL --retry 3 -o bin/perigree \
+            "https://github.com/courier-iot/Perigree/releases/download/$PERIGREE/perigree-linux-x64"; then
+            echo "::error::I can't get Perigree $PERIGREE. Its repo has to be public and have that release; then run this again."
+            exit 1
+          fi
+          chmod +x bin/perigree
+          bin/perigree version
+      - name: Check everything
+        run: |
+          cp version.txt pack/version.txt
+          bin/perigree check app/main.peri
+      - name: Build for computers
+        run: |
+          mkdir -p out
+          bin/perigree build app/main.peri --with pack --name "Stellar Disc S" -o out/StellarDiscS-linux
+          bin/perigree build --for windows app/main.peri --with pack --name "Stellar Disc S" -o out/StellarDiscS.exe
+      - uses: actions/upload-artifact@v6
+        with:
+          name: StellarDiscS-computers
+          path: out
+      - name: Get the signing key
+        env:
+          KEY: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::This repo has no signing key yet. Use Apply signing key in Stellar AutoHub, then run this again. Without your own key, phones would refuse every later update."
+            exit 1
+          fi
+          printf %s "$KEY" > "$RUNNER_TEMP/release.jks"
+      - name: Build the app
+        env:
+          PERIGREE_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          PERIGREE_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+        run: |
+          alias=()
+          if [ -n "$KEY_ALIAS" ]; then
+            alias=(--alias "$KEY_ALIAS")
+          fi
+          version=$(tr -d '[:space:]' < version.txt)
+          bin/perigree build --for android app/main.peri --with pack --name "Stellar Disc S" \
+            --id com.stellapp.disc.s --version "$version" --icon icon.png \
+            --key "$RUNNER_TEMP/release.jks" "${alias[@]}" -o "StellarDiscS-v$version.apk"
+          rm "$RUNNER_TEMP/release.jks"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: StellarDiscS
+          path: "*.apk"
+      - name: Release
+        run: |
+          tag="v$(tr -d '[:space:]' < version.txt)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag was released before"
+          else
+            gh release create "$tag" *.apk --title "$tag" --notes "" --target "$GITHUB_SHA"
+          fi

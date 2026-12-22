@@ -1,0 +1,171 @@
+// What is behind everything: clouds, stars, and the neon sun with its floor.
+
+shape Star {
+  x: real
+  y: real
+  z: real
+  tint: whole
+}
+
+fn some_stars() -> list of Star {
+  stars = [] of Star
+  for i in 1 to 190 {
+    add Star {
+      x = to_real(dice.roll(0, 9999)) / 10000.0,
+      y = to_real(dice.roll(0, 9999)) / 10000.0,
+      z = to_real(dice.roll(0, 9999)) / 10000.0,
+      tint = dice.roll(0, 8),
+    } to stars
+  }
+  return stars
+}
+
+// The clouds hardly move, so they're drawn once, on a layer of their own.
+fn clouds(w: real, h: real, l: Look) {
+  canvas.clear(void())
+  one_cloud(0.12 * w, 0.18 * h, 0.95 * w, l.ink)
+  one_cloud(0.92 * w, 0.62 * h, 0.85 * w, l.one)
+  one_cloud(0.55 * w, 0.35 * h, 0.6 * w, hex(8084479))
+  one_cloud(0.25 * w, 0.85 * h, 0.5 * w, l.one)
+}
+
+fn one_cloud(x: real, y: real, r: real, color: whole) {
+  canvas.circle(x, y, r, canvas.radial(x, y, r, [faint(color, 0.2), faint(color, 0.06), faint(color, 0.0)]))
+}
+
+// Stars that drift and twinkle, above the horizon only and not in front of the sun.
+fn draw_stars(stars: list of Star, top: real, w: real, h: real, horizon: real, sun: real, time: real, l: Look) {
+  white = canvas.color(255, 255, 255)
+  for s in stars {
+    y = s.y + time * 0.012 * (0.25 + s.z)
+    set y = (y - to_real(floor(y))) * h
+    if y > horizon {
+      skip
+    }
+    x = s.x * w
+    if (x - w / 2.0) * (x - w / 2.0) + (y - horizon) * (y - horizon) < sun * sun {
+      skip
+    }
+    twinkle = 0.6 + 0.4 * sin((time * (1.2 + s.z * 2.5) + s.x * 40.0) * 57.3)
+    color = white
+    if s.tint == 0 {
+      set color = l.one
+    } else if s.tint == 1 {
+      set color = l.ink
+    }
+    r = 0.5 + s.z * 1.6
+    if s.z > 0.9 {
+      canvas.glow(x, top + y, r * 6.0, faint(color, 0.45 * twinkle))
+      flare = r * 5.0 * twinkle
+      canvas.line(x - flare, top + y, x + flare, top + y, 0.5, faint(color, 0.5 * twinkle))
+      canvas.line(x, top + y - flare, x, top + y + flare, 0.5, faint(color, 0.5 * twinkle))
+    }
+    canvas.circle(x, top + y, r, faint(color, (0.2 + 0.7 * s.z) * twinkle))
+  }
+  shooting(top, w, h, time, l.one)
+}
+
+// One about every seven seconds.
+fn shooting(top: real, w: real, h: real, time: real, color: whole) {
+  round_ = floor(time / 7.0)
+  p = (time - to_real(round_) * 7.0) / 0.9
+  if p > 1.0 {
+    return
+  }
+  seed = round_ * 7919 + 5
+  x = w * (0.2 + to_real(seed mod 1000) / 1000.0 * 0.7) - w * 0.2475 * p
+  y = top + h * to_real(seed / 7 mod 1000) / 1000.0 * 0.4 + w * 0.1575 * p
+  much = min(1.0, (1.0 - p) * 5.0)
+  tail_x = x + w * 0.0866
+  tail_y = y - w * 0.0551
+  canvas.line(tail_x, tail_y, x, y, 2.0, canvas.linear(tail_x, tail_y, x, y, [faint(color, 0.0), faint(color, 0.9 * much)]))
+  canvas.circle(x, y, 1.8, faint(canvas.color(255, 255, 255), much))
+}
+
+// Smaller on wide screens, so that the letters next to the disc can be read.
+fn sun_size(w: real, h: real) -> real {
+  return min(w * 0.34, h * 0.26)
+}
+
+// The sun on the horizon and the floor in front of it: the parts that stand still.
+fn sunset(w: real, h: real, horizon: real, l: Look) {
+  r = sun_size(w, h)
+  x = w / 2.0
+  canvas.only(0.0, 0.0, w, horizon)
+  canvas.circle(x, horizon, r * 1.6, canvas.radial(x, horizon, r * 1.6, [faint(l.two, 0.35), faint(l.two, 0.0)]))
+  canvas.circle(x, horizon, r, canvas.linear(0.0, horizon - r, 0.0, horizon, [hex(16769126), l.two, between(void(), l.one, 0.7)]))
+  canvas.everywhere()
+  canvas.box(0.0, horizon, w, h - horizon, canvas.linear(0.0, horizon, 0.0, h, [hex(656920), void()]))
+  for i in -14 to 14 {
+    canvas.line(x + to_real(i) * w * 0.02, horizon, x + to_real(i) * w * 0.16, h, 1.0, faint(l.one, 0.28))
+  }
+  canvas.line(0.0, horizon, w, horizon, 8.0, faint(l.two, 0.35))
+}
+
+// And the parts that move.
+fn moving_sunset(top: real, w: real, h: real, horizon: real, time: real, l: Look) {
+  r = sun_size(w, h)
+  x = w / 2.0
+  slide = time * 0.15
+  set slide = slide - to_real(floor(slide))
+  for i in 0 to 6 {
+    p = (to_real(i) + slide) / 7.0
+    y = horizon - r * 0.55 * (1.0 - p)
+    up = horizon - y
+    half = sqrt(max(0.0, r * r - up * up))
+    canvas.box(x - half, top + y, half * 2.0, 1.0 + 5.0 * p, void())
+  }
+  // A city far away, and mountains in front of it.
+  at = 0.0
+  n = 41
+  while at < w {
+    set n = n * 1103 mod 9973 + 1
+    house = w * (0.015 + to_real(n mod 100) / 100.0 * 0.03)
+    tall = h * (0.01 + to_real(n / 100 mod 100) / 100.0 * 0.04)
+    canvas.box(at, top + horizon - tall, house, tall, faint(l.one, 0.1))
+    set at = at + house + w * to_real(n mod 10) / 1000.0
+  }
+  ridge(top + horizon, w, h * 0.09, 7, time * 1.5, 9, between(hex(1706810), l.two, 0.18), faint(l.one, 0.35))
+  haze = h * 0.08
+  canvas.box(0.0, top + horizon - haze, w, haze, canvas.linear(0.0, top + horizon - haze, 0.0, top + horizon, [faint(l.two, 0.0), faint(l.two, 0.16)]))
+  ridge(top + horizon, w, h * 0.05, 19, time * 4.0, 7, hex(722200), faint(l.two, 0.55))
+  // The sun on the floor.
+  deep = h - horizon
+  for k in 0 to 15 {
+    f = to_real(k) / 16.0
+    half = r * (1.2 - f * 0.5) * (0.75 + 0.25 * sin((time * 2.5 + to_real(k) * 1.1) * 57.3)) / 2.0
+    canvas.box(x - half, top + horizon + deep * f * f + 1.0, half * 2.0, 1.0 + f * 3.0, faint(l.two, 0.22 * (1.0 - f)))
+  }
+  phase = time * 0.6
+  set phase = phase - to_real(floor(phase))
+  for k in 0 to 11 {
+    p = (to_real(k) + phase) / 12.0
+    y = top + horizon + deep * p * p
+    canvas.box(0.0, y, w, 1.0 + p, faint(l.one, 0.05 + 0.45 * p))
+  }
+  canvas.box(0.0, top + horizon - 1.0, w, 2.0, between(l.two, canvas.color(255, 255, 255), 0.35))
+}
+
+fn ridge(base: real, w: real, tall: real, seed: whole, slide: real, peaks: whole, inside: whole, rim: whole) {
+  step = w / to_real(peaks)
+  around = step * to_real(peaks * 2)
+  off = slide - to_real(floor(slide / around)) * around
+  canvas.new_path()
+  canvas.move_to(-off, base)
+  k = 0
+  x = -off
+  while x < w + step {
+    n = to_real((seed + k / 2 mod peaks * 37) * 7919 mod 1000) / 1000.0
+    if k mod 2 == 0 {
+      canvas.line_to(x, base - tall * (0.35 + 0.65 * n))
+    } else {
+      canvas.line_to(x, base - tall * 0.12 * n)
+    }
+    set k = k + 1
+    set x = to_real(k) * step - off
+  }
+  canvas.line_to(x, base)
+  canvas.close_path()
+  canvas.fill(inside)
+  canvas.stroke(1.2, rim)
+}
