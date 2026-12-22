@@ -1,0 +1,255 @@
+// The FX rack: what the sound can be made to do, and the sounds that are ready or that you
+// saved. main.peri draws it and passes it on to the player.
+
+// Everything that can be set. 'preset' is the number of a ready one or -1, and 'sound' the name
+// of one of your own, or "".
+shape Rack {
+  on_: truth
+  bands: list of real
+  bass: real
+  wide_: real
+  louder: real
+  room: whole
+  balance: real
+  speed: real
+  pitch: real
+  even: truth
+  preset: whole
+  sound: text
+}
+
+// A sound with a name.
+shape Sound {
+  name: text
+  rack: Rack
+}
+
+fn plain_rack() -> Rack {
+  return Rack {
+    on_ = false,
+    bands = [] of real,
+    bass = 0.0,
+    wide_ = 0.0,
+    louder = 0.0,
+    room = 0,
+    balance = 0.0,
+    speed = 1.0,
+    pitch = 1.0,
+    even = false,
+    preset = -1,
+    sound = "",
+  }
+}
+
+fn rooms_are() -> list of text {
+  return ["Off", "Small room", "Medium room", "Large room", "Medium hall", "Large hall", "Plate"]
+}
+
+fn presets_are() -> list of text {
+  return [
+    "Normal",
+    "Classical",
+    "Dance",
+    "Flat",
+    "Folk",
+    "Heavy metal",
+    "Hip hop",
+    "Jazz",
+    "Pop",
+    "Rock",
+  ]
+}
+
+// How loud a ready sound makes a tone. The curves go through the five bands that most phones
+// have; a device with other bands gets what lies between.
+fn preset_at(preset: whole, tone: whole) -> real {
+  curve = [
+    [3.0, 0.0, 0.0, 0.0, 3.0],
+    [5.0, 3.0, -2.0, 4.0, 4.0],
+    [6.0, 0.0, 2.0, 4.0, 1.0],
+    [0.0, 0.0, 0.0, 0.0, 0.0],
+    [3.0, 0.0, 0.0, 2.0, -1.0],
+    [4.0, 1.0, 9.0, 3.0, 0.0],
+    [5.0, 3.0, 0.0, 1.0, 3.0],
+    [4.0, 2.0, -2.0, 2.0, 5.0],
+    [-1.0, 2.0, 5.0, 1.0, -2.0],
+    [5.0, 3.0, -1.0, 3.0, 5.0],
+  ][preset] else [0.0, 0.0, 0.0, 0.0, 0.0]
+  tones = [60, 230, 910, 3600, 14000]
+  if tone <= 60 {
+    return curve[0]
+  }
+  for i in 1 to 4 {
+    if tone <= tones[i] {
+      // Ears count in times, not in steps.
+      far = steps(to_real(tone) / to_real(tones[i - 1])) / steps(to_real(tones[i]) / to_real(tones[i - 1]))
+      return halves(curve[i - 1] + (curve[i] - curve[i - 1]) * far)
+    }
+  }
+  return curve[4]
+}
+
+// How often something doubles, close enough for a curve.
+fn steps(times: real) -> real {
+  n = 0.0
+  left = max(1.0, times)
+  while left >= 2.0 {
+    set left = left / 2.0
+    set n = n + 1.0
+  }
+  return n + left - 1.0
+}
+
+fn halves(x: real) -> real {
+  return to_real(round(x * 2.0)) / 2.0
+}
+
+fn twentieths(x: real) -> real {
+  return to_real(round(x * 20.0)) / 20.0
+}
+
+fn preset_bands(preset: whole, tones: list of whole) -> list of real {
+  out = [] of real
+  for t in tones {
+    add preset_at(preset, t) to out
+  }
+  return out
+}
+
+fn tone_name(tone: whole) -> text {
+  if tone >= 1000 {
+    return "{round(to_real(tone) / 1000.0)}k"
+  }
+  return "{tone}"
+}
+
+// Always with a sign and one place behind the dot.
+fn decibels(x: real) -> text {
+  t = "{to_real(round(abs(x) * 10.0)) / 10.0}"
+  if x < 0.0 {
+    return "-{t}"
+  }
+  if t == "0.0" {
+    return t
+  }
+  return "+{t}"
+}
+
+fn percent(x: real) -> text {
+  return "{round(x * 100.0)}%"
+}
+
+fn balance_name(x: real) -> text {
+  if x < -0.001 {
+    return "L {percent(-x)}"
+  }
+  if x > 0.001 {
+    return "R {percent(x)}"
+  }
+  return "Center"
+}
+
+// The sliders have numbers: 0 and up for the bands, then 100 bass, 101 surround, 102 loudness,
+// 103 balance, 104 speed and 105 pitch. This is where one stands, from 0.0 to 1.0.
+fn fader_at(r: Rack, n: whole) -> real {
+  if n < 100 {
+    return ((r.bands[n] else 0.0) + 15.0) / 30.0
+  }
+  if n == 100 {
+    return r.bass
+  }
+  if n == 101 {
+    return r.wide_
+  }
+  if n == 102 {
+    return r.louder / 10.0
+  }
+  if n == 103 {
+    return (r.balance + 1.0) / 2.0
+  }
+  if n == 104 {
+    return (r.speed - 0.5) / 1.5
+  }
+  return (r.pitch - 0.5) / 1.5
+}
+
+// The rack with one slider moved.
+fn fader_to(r: Rack, n: whole, much: real) -> Rack {
+  new_ = r
+  if n < 100 {
+    set new_.bands[n] = halves(much * 30.0 - 15.0)
+    set new_.preset = -1
+  } else if n == 100 {
+    set new_.bass = twentieths(much)
+  } else if n == 101 {
+    set new_.wide_ = twentieths(much)
+  } else if n == 102 {
+    set new_.louder = halves(much * 10.0)
+  } else if n == 103 {
+    set new_.balance = twentieths(much * 2.0 - 1.0)
+  } else if n == 104 {
+    set new_.speed = twentieths(0.5 + much * 1.5)
+  } else {
+    set new_.pitch = twentieths(0.5 + much * 1.5)
+  }
+  set new_.sound = ""
+  return new_
+}
+
+// Whether a slider begins in the middle.
+fn fader_middle(n: whole) -> truth {
+  return n < 100 or n == 103
+}
+
+fn draw_fader(much: real, middle: truth, x: real, y: real, w: real, color: whole, on_: truth) {
+  c = color
+  if not on_ {
+    set c = low()
+  }
+  canvas.round_box(x, y - 2.0, w, 4.0, 2.0, faint(c, 0.25))
+  at = x + w * max(0.0, min(1.0, much))
+  from = x
+  if middle {
+    set from = x + w / 2.0
+    canvas.box(from - 0.5, y - 5.0, 1.0, 10.0, faint(c, 0.5))
+  }
+  left = min(from, at)
+  if abs(at - from) > 1.0 {
+    canvas.round_box(left, y - 2.0, abs(at - from), 4.0, 2.0, c)
+  }
+  if on_ {
+    canvas.glow(at, y, 15.0, faint(c, 0.5))
+  }
+  canvas.circle(at, y, 8.0, c)
+}
+
+// A panel that opens and closes, with its name and what it is set to.
+fn draw_fold(name: text, value: text, is_open: truth, x: real, y: real, w: real, h: real, l: Look) {
+  much = 0.3
+  if is_open {
+    set much = 0.6
+  }
+  glass(x, y, w, h, 10.0, faint(l.one, much), 0.0, faint(panel(), 0.85))
+  say_fit(name, x + 14.0, y + 10.0, 11.0, 1, 1.5, w - 44.0, l.one)
+  say_fit(value, x + 14.0, y + 30.0, 12.0, 0, 0.0, w - 28.0, high())
+  what = "keyboard_arrow_down"
+  if is_open {
+    set what = "keyboard_arrow_up"
+  }
+  icon(what, x + w - 30.0, y + 8.0, 18.0, l.one)
+}
+
+// How high one of the six cards is when it's open.
+fn card_high(i: whole) -> real {
+  return [100.0, 142.0, 142.0, 314.0, 126.0, 208.0][i]
+}
+
+fn draw_note(words: text, x: real, y: real, w: real) {
+  if words == "" {
+    return
+  }
+  rows = rows_of(words, 11.0, 2, w, 2)
+  for i in 0 to length(rows) - 1 {
+    say(rows[i], x, y + to_real(i) * 15.0, 11.0, 2, 0.2, low())
+  }
+}

@@ -1,0 +1,107 @@
+// The widget on the home screen: what is on, and buttons that work without opening the app.
+// It is one picture, split into equal parts, so the buttons sit where the parts are.
+
+// How the picture is split. The buttons are in the last row, from the part 'first' on.
+shape Face {
+  // "small", "wide" or "large"
+  kind: text
+  columns: whole
+  rows: whole
+  first: whole
+  acts: list of text
+}
+
+// Which one fits this size, as Stellar Disc has them.
+fn face_for(w: real, h: real) -> Face {
+  if h >= 140.0 and w >= 200.0 {
+    return Face {
+      kind = "large",
+      columns = 6,
+      rows = max(2, min(6, floor(h / 56.0))),
+      first = 1,
+      acts = ["heart", "previous", "play", "next"],
+    }
+  }
+  if w >= 200.0 {
+    columns = max(6, min(12, floor(w / 36.0)))
+    return Face {
+      kind = "wide",
+      columns = columns,
+      rows = 1,
+      first = columns - 4,
+      acts = ["heart", "previous", "play", "next"],
+    }
+  }
+  return Face { kind = "small", columns = 2, rows = 1, first = 1, acts = ["play"] }
+}
+
+fn draw_face(f: Face, w: real, h: real, title: text, artist: text, heart: text, ready: truth, playing: truth, art: whole, l: Look) {
+  canvas.clear(canvas.color(14, 11, 31))
+  part_w = w / to_real(f.columns)
+  part_h = h / to_real(f.rows)
+  side = min(52.0, h - 20.0)
+  x = 12.0
+  y = (h - side) / 2.0
+  if f.kind == "large" {
+    set side = min(96.0, h - part_h - 18.0)
+    set y = 12.0 + (h - part_h - 12.0 - side) / 2.0
+  } else if f.kind == "small" {
+    set side = min(44.0, min(h - 16.0, part_w - 14.0))
+    set x = (part_w - side) / 2.0 + 3.0
+    set y = (h - side) / 2.0
+  }
+  if art != 0 {
+    canvas.picture(art, x, y, side, side)
+    trim_corners(x - 0.5, y - 0.5, side + 1.0, side + 1.0, 8.0, canvas.color(14, 11, 31))
+  } else {
+    planet(x, y, side, side, 7, l)
+  }
+  left = x + side + 12.0
+  if f.kind == "large" {
+    room = w - left - 14.0
+    rows = rows_of(title, 16.0, 3, room, 2)
+    ty = y + side / 2.0 - (to_real(length(rows)) * 21.0 + 20.0) / 2.0
+    for i in 0 to length(rows) - 1 {
+      say(rows[i], left, ty + to_real(i) * 21.0, 16.0, 3, 0.0, l.one)
+    }
+    say_fit(artist, left, ty + to_real(length(rows)) * 21.0 + 2.0, 12.0, 2, 0.2, room, low())
+  } else if f.kind == "wide" {
+    room = part_w * to_real(f.first) - left
+    if not ready {
+      set room = w - left - 14.0
+    }
+    if room > 30.0 {
+      say_fit(title, left, h / 2.0 - 20.0, 14.0, 3, 0.0, room, l.one)
+      say_fit(artist, left, h / 2.0 + 2.0, 12.0, 2, 0.2, room, low())
+    }
+  }
+  if not ready {
+    return
+  }
+  for i in 0 to length(f.acts) - 1 {
+    cx = part_w * (to_real(f.first + i) + 0.5)
+    cy = h - part_h / 2.0
+    if f.kind == "large" {
+      set cy = h - part_h / 2.0 - 2.0
+    }
+    what = f.acts[i]
+    if what == "play" {
+      name = "play_arrow"
+      if playing {
+        set name = "pause"
+      }
+      size = min(38.0, part_w)
+      icon(name, cx - size / 2.0, cy - size / 2.0, size, l.one)
+    } else if what == "heart" and heart != "" {
+      color = low()
+      if heart == "favorite" {
+        set color = l.two
+      }
+      icon(heart, cx - 11.0, cy - 11.0, 22.0, color)
+    } else if what == "previous" {
+      icon("skip_previous", cx - 13.0, cy - 13.0, 26.0, high())
+    } else if what == "next" {
+      icon("skip_next", cx - 13.0, cy - 13.0, 26.0, high())
+    }
+  }
+}

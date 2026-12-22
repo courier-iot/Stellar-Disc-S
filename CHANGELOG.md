@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.5.0
+
+### Added
+- FX rack, in the settings and under the speed button: an equalizer with ten presets, bass, surround, loudness,
+  reverb, balance, speed and pitch. Save your own sounds and come back to them. Everything stays after a restart
+- Volume leveling, which evens out loud and quiet songs
+- A widget in three sizes, with the cover, a heart, and buttons for the song before, play and the next one. They work
+  without opening the app, even if it isn't running, and again after the phone was restarted
+
+### Removed
+- Nothing
+
+### Changed
+- The speed is kept when you close the app
+- The notification shows the name of a radio station, and not its address
+- Needs Perigree v0.29.0
+
 ## v0.4.0
 
 ### Added

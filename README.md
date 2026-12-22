@@ -4,7 +4,7 @@
 [Perigree](https://github.com/courier-iot/Perigree). It's an app of its own and installs next to the
 original. When it can do everything the original can, the S goes away.
 
-**What it does now (v0.4.0)**
+**What it does now (v0.5.0)**
 
 - Front page with regular picks from your listening, lists that make themselves, and pinned songs
 - Uplink: paste or share a link from YouTube, SoundCloud, Bandcamp and 1,000+ other sites, and the song lands in
@@ -14,6 +14,9 @@ original. When it can do everything the original can, the S goes away.
   favourites. It shows what's on when the station says so
 - Swap: give a playlist with its songs to another phone or computer that has Stellar Disc S, over the same Wi-Fi or a
   hotspot, with a QR code or a typed one. Or share it as a list of links, or as an `.m3u` file
+- FX rack: an equalizer with ten presets, bass, surround, loudness, reverb, balance, speed, pitch and volume
+  leveling, and your own sounds to save and come back to
+- A widget in three sizes. Its buttons work without opening the app, even if it isn't running
 - Lyrics that go along with the song: found online, searched by hand, pasted or from an `.lrc` file
 - Bars and a disc that move with the real sound, if you turn that on
 - Your own playlists: make, rename, pin and delete them, or save any album, artist, folder or mix as one
@@ -33,7 +36,7 @@ original. When it can do everything the original can, the S goes away.
 - Videos, subtitles, live feeds and extra yt-dlp options in Uplink; lyrics that are inside music files
 - Mixes by genre, and deleting several songs at once
 - Swap with the original Stellar Disc: only lists of links work between the two
-- The widget, the equalizer, other backdrops, the Ink theme, changing song info, backups and statistics
+- Other backdrops, the Ink theme, changing song info, backups and statistics
 
 ## Build it
 
@@ -64,6 +67,8 @@ perigree run app/main.peri --with pack --name "Stellar Disc S"
 | `app/uplink.peri` | getting songs from links with yt-dlp, behind a wall |
 | `app/radio.peri` | finding stations, and reading stream links |
 | `app/swap.peri` | giving songs to another device; its messages are explained at the top |
+| `app/rack.peri` | the FX rack: presets, sliders and panels |
+| `app/face.peri` | the widget |
 | `app/icons.peri` | the icons as curves |
 | `tools/uplink_tools.sh` | gets Python, FFmpeg and yt-dlp for the phone app |
 | `pack/` | fonts, and the licenses of what others made |

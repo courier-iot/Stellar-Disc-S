@@ -17,8 +17,10 @@ use "lyrics.peri"
 use "uplink.peri"
 use "radio.peri"
 use "swap.peri"
+use "rack.peri"
+use "face.peri"
 use "icons.peri"
-dock camera, canvas, clock, codes, dice, files, fx, music, near, page, phone, portal, vault, web
+dock camera, canvas, clock, codes, dice, files, fx, music, near, page, phone, portal, vault, web, widget
 
 // A part of the screen that can be touched. 'what' says what it does, and 'n' with what.
 shape Zone {
@@ -286,6 +288,20 @@ body Disc {
   emits quit_swap()
   emits remember(file: text, address: text)
   emits tell_origins()
+  // The FX rack: as it is, whether the player knows of it yet, the bands that this device has,
+  // your own sounds, which cards are open, and the slider that is held.
+  rack = plain_rack()
+  rack_on = false
+  tones = [] of whole
+  sounds = [] of Sound
+  folds = table of text to truth
+  grip = Zone { x = 0.0, y = 0.0, w = 0.0, h = 0.0, what = "", n = 0 }
+  // The widget: its size, what it shows, and its layer.
+  face_w = 0.0
+  face_h = 0.0
+  face_is = ""
+  face = 0
+  face_size = ""
   // Moving things.
   time = 0.0
   spare = 0.0
@@ -371,11 +387,15 @@ body Disc {
     set lists = read list of Playlist from files.read("playlists.json") else [] of Playlist
     set own_pins = read_list("pinned_lists.json")
     set hidden_folders = read_list("hidden_folders.json")
+    set rack = read Rack from files.read("rack.json") else rack
+    set sounds = read list of Sound from files.read("sounds.json") else [] of Sound
+    set speed = max(0.5, min(2.0, rack.speed))
     set allowed = music.allowed()
     if allowed {
       send self.load()
       send self.restore()
     }
+    send self.face_changed()
   }
 
   on answer(yes: truth) {
@@ -731,6 +751,10 @@ body Disc {
     }
     set record_for = ""
     fx.speed(1.0)
+    fx.pitch(1.0)
+    if not rack_on {
+      send self.set_rack()
+    }
     music.background(true)
     music.radio(s.address)
     music.label(s.name, "Radio")
@@ -927,6 +951,7 @@ body Disc {
   }
 
   on act_radio(what: text, n: whole) {
+    send self.act_rack(what, n)
     list_ = self_dial(dial, in_reach, loved_stations, my_stations, last_stations)
     if what == "radio" {
       send self.open_radio()
@@ -1932,7 +1957,9 @@ body Disc {
   // The answer to a question was yes.
   on answered() {
     name = trim(entry)
-    if ask_ == "new" {
+    if ask_ == "sound" {
+      send self.keep_sound(part(name, 0, min(24, length(name))))
+    } else if ask_ == "new" {
       if name == "" {
         set name = "Untitled orbit"
       }
@@ -2026,7 +2053,11 @@ body Disc {
     set air_title = ""
     set jumped = from
     music.background(true)
+    if not rack_on {
+      send self.set_rack()
+    }
     fx.speed(speed)
+    fx.pitch(rack.pitch)
     set on_air = songs[queue[at]].key
     if on_ {
       music.play(songs[queue[at]].id)
@@ -2041,6 +2072,7 @@ body Disc {
     }
     send self.buttons()
     send self.save_soon()
+    send self.face_soon()
   }
 
   // The notification's own buttons.
@@ -2078,6 +2110,7 @@ body Disc {
   }
 
   on toggle() {
+    send self.face_soon()
     if on_radio {
       if music.playing() {
         music.pause()
@@ -2349,6 +2382,7 @@ body Disc {
       set hearts = fresh
     }
     keep("favorites.json", to_json(hearts))
+    send self.face_soon()
     send self.buttons()
     set stale = true
   }
@@ -2414,6 +2448,10 @@ body Disc {
     }
     send self.tidy()
     send self.save_queue()
+    if face_w > 0.0 {
+      send self.face_soon()
+      clock.ring("face", 0.3)
+    }
     if searching or typing != "" {
       set searching = false
       set typing = ""
@@ -2423,6 +2461,7 @@ body Disc {
 
   on shown_again() {
     set away = false
+    send self.face_changed()
     if tool == "swap" {
       clock.ring("rooms", 1.0)
     }
@@ -2435,7 +2474,9 @@ body Disc {
 
   // The sleep timer: over the last 15 seconds the music gets softer.
   on rang(name: text) {
-    if name == "land" {
+    if name == "face" {
+      send self.face_rang()
+    } else if name == "land" {
       send self.land()
     } else if name == "look" {
       send self.look()
@@ -2472,6 +2513,298 @@ body Disc {
     }
   }
 
+  // ---- the FX rack ----
+
+  // Everything in the rack, for the player. Phones only make what is really used.
+  on set_rack() {
+    if not rack.on_ and not rack.even and rack.balance == 0.0 and not rack_on {
+      return
+    }
+    set rack_on = true
+    if rack.even {
+      fx.even(true)
+    }
+    fx.balance(rack.balance)
+    if length(tones) == 0 {
+      set tones = fx.bands()
+    }
+    if length(rack.bands) != length(tones) {
+      set rack.bands = preset_bands(rack.preset, tones)
+    }
+    r = rack
+    if not rack.on_ {
+      set r = plain_rack()
+    }
+    for i in 0 to length(tones) - 1 {
+      fx.band(i, r.bands[i] else 0.0)
+    }
+    fx.bass(r.bass)
+    fx.wide(r.wide_)
+    fx.louder(r.louder)
+    fx.room(r.room)
+  }
+
+  on save_rack() {
+    set rack.speed = speed
+    keep("rack.json", to_json(rack))
+  }
+
+  // A slider goes where the finger is.
+  on fade_to(x: real) {
+    if grip.w <= 0.0 {
+      return
+    }
+    n = grip.n
+    set rack = fader_to(rack, n, max(0.0, min(1.0, (x - grip.x) / grip.w)))
+    if n == 104 {
+      set speed = rack.speed
+    }
+    if on_radio and n >= 104 {
+      return
+    }
+    if n == 104 {
+      fx.speed(speed)
+    } else if n == 105 {
+      fx.pitch(rack.pitch)
+    } else if not rack_on {
+      send self.set_rack()
+    } else if n == 103 {
+      fx.balance(rack.balance)
+    } else if not rack.on_ {
+      return
+    } else if n == 100 {
+      fx.bass(rack.bass)
+    } else if n == 101 {
+      fx.wide(rack.wide_)
+    } else if n == 102 {
+      fx.louder(rack.louder)
+    } else {
+      fx.band(n, rack.bands[n])
+    }
+  }
+
+  on keep_sound(name_: text) {
+    name = name_
+    if name == "" {
+      set name = "My sound"
+    }
+    set rack.sound = name
+    set rack.speed = speed
+    kept = [] of Sound
+    for x in sounds {
+      if lower(x.name) != lower(name) {
+        add x to kept
+      }
+    }
+    add Sound { name = name, rack = rack } to kept
+    set sounds = kept
+    keep("sounds.json", to_json(sounds))
+    send self.save_rack()
+  }
+
+  on act_rack(what: text, n: whole) {
+    if what == "fx" {
+      send self.open_tool("fx")
+      if length(tones) == 0 {
+        set tones = fx.bands()
+      }
+      if length(rack.bands) != length(tones) {
+        set rack.bands = preset_bands(rack.preset, tones)
+      }
+      if not has(folds, "EQUALIZER") {
+        set folds["EQUALIZER"] = true
+      }
+      return
+    } else if what == "fx on" {
+      set rack.on_ = not rack.on_
+    } else if what == "fx even" {
+      set rack.even = not rack.even
+      fx.even(rack.even)
+    } else if what == "fx preset" {
+      // A sound that nobody hears would be odd, so this switches the effects on.
+      set rack.on_ = true
+      set rack.preset = n
+      set rack.sound = ""
+      set rack.bands = preset_bands(n, tones)
+    } else if what == "fx sound" and n < length(sounds) {
+      even = rack.even
+      set rack = sounds[n].rack
+      set rack.on_ = true
+      set rack.even = even
+      set rack.sound = sounds[n].name
+      set speed = max(0.5, min(2.0, rack.speed))
+    } else if what == "fx save" {
+      send self.question("sound", rack.sound)
+      return
+    } else if what == "fx drop" {
+      kept = [] of Sound
+      for x in sounds {
+        if x.name != rack.sound {
+          add x to kept
+        }
+      }
+      set sounds = kept
+      set rack.sound = ""
+      keep("sounds.json", to_json(sounds))
+    } else if what == "fx room" {
+      set rack.room = n
+      set rack.sound = ""
+    } else if what == "fx center" {
+      set rack.balance = 0.0
+      set rack.sound = ""
+    } else if what == "fx pace" {
+      set speed = 1.0
+      set rack.pitch = 1.0
+      set rack.sound = ""
+    } else if what == "fx reset" {
+      fresh = plain_rack()
+      set fresh.on_ = rack.on_
+      set fresh.even = rack.even
+      set rack = fresh
+      set rack.bands = preset_bands(-1, tones)
+      set speed = 1.0
+    } else if what == "fx fold" {
+      name = [
+        "EQUALIZER",
+        "BASS",
+        "SURROUND",
+        "LOUDNESS",
+        "REVERB",
+        "BALANCE",
+        "SPEED & PITCH",
+      ][n]
+      set folds[name] = not (folds[name] else false)
+      return
+    } else {
+      return
+    }
+    if not on_radio {
+      fx.speed(speed)
+      fx.pitch(rack.pitch)
+    }
+    send self.set_rack()
+    send self.save_rack()
+  }
+
+  // ---- the widget ----
+
+  // It was put on the home screen, or has another size.
+  on face_changed() {
+    set face_w = widget.width()
+    set face_h = widget.height()
+    set face_is = ""
+    send self.face_soon()
+    if away and face_w > 0.0 {
+      clock.ring("face", 0.5)
+    }
+  }
+
+  // Out of sight nothing is drawn that could notice a change, for example by the buttons on
+  // headphones, so look now and then.
+  on face_rang() {
+    if not away {
+      return
+    }
+    send self.face_soon()
+    if at >= 0 and at < length(queue) and not has(arts, "l{songs[queue[at]].art}") {
+      clock.ring("face", 0.3)
+    } else {
+      clock.ring("face", 2.0)
+    }
+  }
+
+  // Draw the widget again if it doesn't show what is true anymore.
+  on face_soon() {
+    // Nobody sees it while the app is open, and drawing it takes a moment.
+    if not away or face_w < 1.0 or face_h < 1.0 {
+      return
+    }
+    title = "Stellar Disc S"
+    artist = "Tap to open"
+    heart = ""
+    art = 0
+    if on_radio {
+      set title = air.name
+      set artist = air_title
+      if artist == "" {
+        set artist = "Radio"
+      }
+      set heart = "favorite_border"
+      if loved(loved_stations, air.id) {
+        set heart = "favorite"
+      }
+      set art = logos[air.id] else 0
+    } else if at >= 0 and at < length(queue) {
+      s = songs[queue[at]]
+      set title = s.title
+      set artist = s.artist
+      set heart = "favorite_border"
+      if has(hearted, s.key) {
+        set heart = "favorite"
+      }
+      if not has(arts, "l{s.art}") and music.ready(s.id) {
+        // Wait for it, because the widget shouldn't blink.
+        send self.fetch(Wish { key = s.art, song = queue[at], large = true })
+        clock.ring("face", 0.1)
+      }
+      set art = arts["l{s.art}"] else arts["s{s.art}"] else 0
+    }
+    playing = music.playing()
+    now = "{face_w} {face_h} {title} {artist} {heart} {playing} {art} {settings.look} {length(songs) > 0}"
+    if now == face_is {
+      return
+    }
+    set face_is = now
+    need = "{face_w} {face_h}"
+    if need != face_size {
+      if face != 0 {
+        canvas.forget(face)
+      }
+      set face = canvas.layer(face_w, face_h)
+      set face_size = need
+    }
+    if face == 0 {
+      return
+    }
+    f = face_for(face_w, face_h)
+    parts = [] of whole
+    if length(songs) > 0 or on_radio {
+      for i in 0 to length(f.acts) - 1 {
+        add (f.rows - 1) * f.columns + f.first + i to parts
+      }
+    }
+    canvas.draw_on(face)
+    draw_face(f, face_w, face_h, title, artist, heart, length(parts) > 0, playing, art, l)
+    canvas.draw_on(0)
+    widget.buttons(parts)
+    widget.show(face, f.columns, f.rows)
+  }
+
+  // Only its buttons do something here. Everything else opens the app, and Android does that.
+  on face_touched(column: whole, row: whole) {
+    if face_w < 1.0 {
+      set face_w = widget.width()
+      set face_h = widget.height()
+    }
+    f = face_for(face_w, face_h)
+    if row != f.rows - 1 {
+      return
+    }
+    what = f.acts[column - f.first] else ""
+    if what == "heart" and on_radio {
+      send self.love_station(air)
+    } else if what == "heart" and at >= 0 and at < length(queue) {
+      send self.love(queue[at])
+    } else if what == "previous" {
+      send self.previous()
+    } else if what == "next" {
+      send self.next()
+    } else if what == "play" {
+      send self.toggle()
+    }
+    send self.face_soon()
+  }
+
   // ---- fingers ----
 
   on touched(x: real, y: real) {
@@ -2490,6 +2823,9 @@ body Disc {
     } else if z.what == "rail" {
       set dragged = "rail"
       send self.rail(y)
+    } else if z.what == "fader" {
+      // It only moves once it's clear that the page shouldn't.
+      set grip = z
     }
   }
 
@@ -2509,6 +2845,8 @@ body Disc {
         set dragged = "mini"
       } else if sheet != "" {
         set dragged = "sheet"
+      } else if sideways and z.what == "fader" {
+        set dragged = "fader"
       } else if sideways and strip.what != "" {
         set dragged = strip.what
       } else if open {
@@ -2531,6 +2869,8 @@ body Disc {
       }
     } else if dragged == "rail" {
       send self.rail(y)
+    } else if dragged == "fader" {
+      send self.fade_to(x)
     } else if dragged == "slide" {
       set slide = slide + dx
     } else if dragged == "pull" {
@@ -2583,6 +2923,8 @@ body Disc {
         send self.seek_to(aim)
       }
       set aim = -1.0
+    } else if how == "fader" {
+      send self.save_rack()
     } else if how == "mini" {
       if abs(x - start_x) > abs(y - start_y) {
         if x - start_x < -56.0 {
@@ -2622,7 +2964,10 @@ body Disc {
     } else if how == "" {
       set fling = 0.0
       z = zone_at(zones, x, y)
-      if z.what != "" {
+      if z.what == "fader" {
+        send self.fade_to(x)
+        send self.save_rack()
+      } else if z.what != "" {
         send self.act(z.what, z.n)
       } else if searching or typing != "" {
         set searching = false
@@ -2861,6 +3206,8 @@ body Disc {
     } else if what == "speed at" {
       set speed = to_real(n) / 100.0
       fx.speed(speed)
+      set rack.speed = speed
+      send self.save_rack()
     } else if what == "look" {
       set settings.look = n
       set l = all_looks()[n]
@@ -3055,6 +3402,7 @@ body Disc {
         }
       }
       keep("favorites.json", to_json(hearts))
+      send self.face_soon()
       set stale = true
       send self.buttons()
       set news = "♥ Added to Favourites"
@@ -3130,7 +3478,7 @@ body Disc {
   }
 
   on typed(letter: text) {
-    if ask_ == "new" or ask_ == "rename" {
+    if ask_ == "new" or ask_ == "rename" or ask_ == "sound" {
       if length(entry) < 80 {
         set entry = "{entry}{letter}"
       }
@@ -3359,6 +3707,8 @@ body Disc {
         send self.draw_radio(w, h)
       } else if tool == "swap" {
         send self.draw_swap(w, h)
+      } else if tool == "fx" {
+        send self.draw_rack(w, h)
       } else if in_group {
         send self.draw_group(w, h)
       } else if shown_page == "library" {
@@ -5182,6 +5532,207 @@ body Disc {
     send self.over(w, h)
   }
 
+  // ---- the FX rack ----
+
+  on draw_rack(w: real, h: real) {
+    bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
+    top = 64.0
+    canvas.only(0.0, top, w, bottom - top)
+    y = top - (scrolls["fx"] else 0.0)
+    begin_ = y
+    room = w - 32.0
+    switch_row("Effects on", "Balance, speed and pitch work either way.", rack.on_, y, w, l)
+    add Zone { x = 0.0, y = y, w = w, h = 56.0, what = "fx on", n = 0 } to making
+    set y = y + 68.0
+    label("PRESETS", y)
+    set y = y + 22.0
+    names = [] of text
+    for t in presets_are() {
+      add upper(t) to names
+    }
+    lit = -1
+    if rack.sound == "" {
+      set lit = rack.preset
+    }
+    for z in chip_zones(names, "fx preset", [] of whole, 16.0, y, room) {
+      add z to making
+    }
+    set y = y + chips_at(names, lit, 16.0, y - 6.0, room, l) + 14.0
+    label("MY SOUNDS", y)
+    set y = y + 22.0
+    set names = [] of text
+    set lit = -1
+    for i in 0 to length(sounds) - 1 {
+      add "★ {upper(sounds[i].name)}" to names
+      if sounds[i].name == rack.sound {
+        set lit = i
+      }
+    }
+    add "+ SAVE CURRENT" to names
+    if lit >= 0 {
+      add "✕ DELETE {upper(rack.sound)}" to names
+    }
+    mine = chip_zones(names, "fx sound", [] of whole, 16.0, y, room)
+    for i in 0 to length(mine) - 1 {
+      z = mine[i]
+      if i == length(sounds) {
+        set z.what = "fx save"
+      } else if i > length(sounds) {
+        set z.what = "fx drop"
+      }
+      add z to making
+    }
+    set y = y + chips_at(names, lit, 16.0, y - 6.0, room, l)
+    say_fit("A saved sound keeps every slider below, plus speed and pitch.", 16.0, y, 11.0, 2, 0.3, room, low())
+    set y = y + 30.0
+    // The equalizer.
+    value = "Custom"
+    if rack.sound != "" {
+      set value = rack.sound
+    } else if rack.preset >= 0 {
+      set value = presets_are()[rack.preset]
+    }
+    tall = 56.0
+    is_open = folds["EQUALIZER"] else false
+    if is_open {
+      set tall = 86.0 + to_real(length(tones)) * 40.0
+    }
+    draw_fold("EQUALIZER", value, is_open, 16.0, y, room, tall, l)
+    add Zone { x = 16.0, y = y, w = room, h = 56.0, what = "fx fold", n = 0 } to making
+    if is_open {
+      for i in 0 to length(tones) - 1 {
+        ry = y + 76.0 + to_real(i) * 40.0
+        say(tone_name(tones[i]), 30.0, ry - 8.0, 11.0, 0, 0.0, low())
+        draw_fader(fader_at(rack, i), true, 82.0, ry, room - 132.0, l.one, rack.on_)
+        add Zone {
+          x = 82.0,
+          y = ry - 20.0,
+          w = room - 132.0,
+          h = 40.0,
+          what = "fader",
+          n = i,
+        } to making
+        t = decibels(rack.bands[i] else 0.0)
+        say(t, w - 28.0 - wide(t, 11.0, 0, 0.0), ry - 8.0, 11.0, 0, 0.0, high())
+      }
+      t = "Values are in dB."
+      if length(tones) == 0 {
+        set t = "This phone doesn't offer an equalizer to apps."
+      }
+      say_fit(t, 30.0, y + tall - 28.0, 11.0, 2, 0.3, room - 28.0, low())
+    }
+    set y = y + tall + 12.0
+    // The others, two next to each other.
+    half = (room - 10.0) / 2.0
+    cards = ["BASS", "SURROUND", "LOUDNESS", "REVERB", "BALANCE", "SPEED & PITCH"]
+    values = [
+      percent(rack.bass),
+      percent(rack.wide_),
+      "{decibels(rack.louder)} dB",
+      rooms_are()[rack.room] else "Off",
+      balance_name(rack.balance),
+      "{speed}× · {rack.pitch}",
+    ]
+    notes = [
+      "",
+      "Widens the stage. Best on headphones",
+      "Lifts quiet tracks. Go easy, it can clip",
+      "Some phones ignore reverb",
+      "",
+      "",
+    ]
+    for i in 0 to 5 {
+      x = 16.0
+      if i mod 2 == 1 {
+        set x = 26.0 + half
+      }
+      set is_open = folds[cards[i]] else false
+      set tall = 56.0
+      if is_open {
+        set tall = card_high(i)
+      }
+      draw_fold(cards[i], values[i], is_open, x, y, half, tall, l)
+      add Zone { x = x, y = y, w = half, h = 56.0, what = "fx fold", n = i + 1 } to making
+      fx_ = x + 20.0
+      fw = half - 40.0
+      if is_open and i == 3 {
+        for k in 0 to 6 {
+          ry = y + 60.0 + to_real(k) * 30.0
+          color = high()
+          canvas.ring(x + 21.0, ry + 11.0, 6.0, 1.5, faint(l.one, 0.8))
+          if rack.room == k {
+            set color = l.one
+            canvas.circle(x + 21.0, ry + 11.0, 3.0, l.one)
+          }
+          say_fit(rooms_are()[k], x + 36.0, ry + 2.0, 13.0, 2, 0.2, half - 44.0, color)
+          add Zone { x = x, y = ry - 2.0, w = half, h = 30.0, what = "fx room", n = k } to making
+        }
+        draw_note(notes[i], x + 14.0, y + 276.0, half - 28.0)
+      } else if is_open and i == 5 {
+        say("SPEED {speed}×", x + 14.0, y + 60.0, 10.0, 0, 0.0, low())
+        draw_fader(fader_at(rack, 104), false, fx_, y + 92.0, fw, l.two, true)
+        add Zone { x = fx_, y = y + 72.0, w = fw, h = 40.0, what = "fader", n = 104 } to making
+        say("PITCH {rack.pitch}", x + 14.0, y + 118.0, 10.0, 0, 0.0, low())
+        draw_fader(fader_at(rack, 105), false, fx_, y + 150.0, fw, l.two, true)
+        add Zone { x = fx_, y = y + 130.0, w = fw, h = 40.0, what = "fader", n = 105 } to making
+        say("RESET", x + 14.0, y + 178.0, 11.0, 1, 1.5, l.one)
+        add Zone { x = x, y = y + 170.0, w = half, h = 36.0, what = "fx pace", n = 0 } to making
+      } else if is_open {
+        n = [100, 101, 102, 0, 103][i]
+        draw_fader(fader_at(rack, n), n == 103, fx_, y + 78.0, fw, l.two, rack.on_ or n == 103)
+        add Zone { x = fx_, y = y + 58.0, w = fw, h = 40.0, what = "fader", n = n } to making
+        if n == 103 {
+          say("L", x + 16.0, y + 98.0, 11.0, 0, 0.0, low())
+          say("R", x + half - 24.0, y + 98.0, 11.0, 0, 0.0, low())
+          say_middle("CENTER", x + half / 2.0, y + 98.0, 10.0, 1, 1.0, l.one)
+          add Zone {
+            x = x + half / 2.0 - 44.0,
+            y = y + 92.0,
+            w = 88.0,
+            h = 34.0,
+            what = "fx center",
+            n = 0,
+          } to making
+        } else {
+          draw_note(notes[i], x + 14.0, y + 100.0, half - 28.0)
+        }
+      }
+      if i mod 2 == 1 {
+        high_ = 56.0
+        if (folds[cards[i - 1]] else false) {
+          set high_ = card_high(i - 1)
+        }
+        set y = y + max(tall, high_) + 10.0
+      }
+    }
+    set y = y + 6.0
+    switch_row("Volume leveling", "Evens out loud and quiet tracks", rack.even, y, w, l)
+    add Zone { x = 0.0, y = y, w = w, h = 56.0, what = "fx even", n = 0 } to making
+    set y = y + 70.0
+    chip("RESET ALL EFFECTS", 16.0, y, false, l.one)
+    add Zone {
+      x = 16.0,
+      y = y - 6.0,
+      w = chip_width("RESET ALL EFFECTS"),
+      h = 42.0,
+      what = "fx reset",
+      n = 0,
+    } to making
+    set y = y + 46.0
+    say_fit("Everything here applies to all that Stellar Disc S plays.", 16.0, y, 12.0, 2, 0.3, room, low())
+    set y = y + 40.0
+    canvas.everywhere()
+    set limits["fx"] = max(0.0, y - begin_ - (bottom - top))
+    set scrolls["fx"] = min(scrolls["fx"] else 0.0, limits["fx"])
+    icon("arrow_back", 16.0, 20.0, 24.0, high())
+    neon("FX RACK", 52.0, 14.0, 20.0, w - 60.0, l.one)
+    head = [] of Zone
+    add Zone { x = 0.0, y = 4.0, w = 52.0, h = 56.0, what = "leave tool", n = 0 } to head
+    send self.cover_edges(top, bottom, h)
+    send self.add_zones(head)
+    send self.front(w, h)
+  }
+
   on draw_radio(w: real, h: real) {
     bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
     head = [] of Zone
@@ -5978,9 +6529,9 @@ body Disc {
       }
       set tall = min(tall, need)
     } else if sheet == "settings" {
-      set tall = 460.0
+      set tall = 504.0
       if length(hidden_folders) > 0 {
-        set tall = 504.0
+        set tall = 548.0
       }
     } else if sheet == "match" {
       set tall = min(h - 60.0, 620.0)
@@ -6315,6 +6866,9 @@ body Disc {
     } else if ask_ == "drop" {
       set title = "DELETE PLAYLIST"
       set yes = "DELETE"
+    } else if ask_ == "sound" {
+      set title = "SAVE THIS SOUND"
+      set yes = "SAVE"
     }
     neon(title, x + 20.0, y + 18.0, 18.0, wide_ - 40.0, l.one)
     if ask_ == "drop" {
@@ -6329,7 +6883,11 @@ body Disc {
         set t = part(t, 1, length(t))
       }
       if entry == "" {
-        say("Playlist name", x + 34.0, y + 71.0, 14.0, 0, 0.0, low())
+        hint = "Playlist name"
+        if ask_ == "sound" {
+          set hint = "My sound"
+        }
+        say(hint, x + 34.0, y + 71.0, 14.0, 0, 0.0, low())
       }
       say(t, x + 32.0, y + 71.0, 14.0, 0, 0.0, high())
       if time * 1.6 - to_real(floor(time * 1.6)) < 0.6 {
@@ -6400,6 +6958,9 @@ body Disc {
         add "speed at" to acts
         add m to numbers
       }
+      add "FX RACK" to names
+      add "fx" to acts
+      add 0 to numbers
     } else if sheet == "delete" {
       set title = "DELETE FILE"
       set note = fit("\"{songs[sheet_song].title}\" goes to the trash.", 12.0, 2, 0.4, w - 40.0)
@@ -6471,6 +7032,16 @@ body Disc {
         w = chip_width("AUTO LYRICS"),
         h = 38.0,
         what = "auto lyrics",
+        n = 0,
+      } to making
+      set cy = cy + 44.0
+      chip("FX RACK", left + 20.0, cy + 44.0, rack.on_, l.one)
+      add Zone {
+        x = left + 20.0,
+        y = cy + 40.0,
+        w = chip_width("FX RACK"),
+        h = 38.0,
+        what = "fx",
         n = 0,
       } to making
       set cy = cy + 44.0
@@ -7154,6 +7725,8 @@ mission {
   link music.previous -> disc.previous
   link music.pressed -> disc.pressed
   link phone.hidden -> disc.hidden
+  link widget.changed -> disc.face_changed
+  link widget.touched -> disc.face_touched
   link phone.shown -> disc.shown_again
   link phone.back -> disc.back
   link phone.asked -> disc.shared
