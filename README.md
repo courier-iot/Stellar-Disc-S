@@ -4,7 +4,7 @@
 [Perigree](https://github.com/courier-iot/Perigree). It's an app of its own and installs next to the
 original. When it can do everything the original can, the S goes away.
 
-**What it does now (v0.5.2)**
+**What it does now (v0.5.3)**
 
 - Front page with regular picks from your listening, lists that make themselves, and pinned songs
 - Uplink: paste or share a link from YouTube, SoundCloud, Bandcamp and 1,000+ other sites, and the song lands in

@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.5.3
+
+### Added
+- Nothing
+
+### Removed
+- Nothing
+
+### Changed
+- Changing between AAC and MP3 stations is as quick as between two of the same kind
+- Stations begin a little sooner
+- A station's title can't get stuck on the one before
+- Needs Perigree v0.31.1
+
 ## v0.5.2
 
 ### Added
