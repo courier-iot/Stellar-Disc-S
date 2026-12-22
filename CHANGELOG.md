@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.2.0
+
+### Added
+- Your own playlists, on the front page and in the library: make, rename, pin and delete them
+- "Save as playlist" for albums, artists, folders, mixes and the lists that make themselves
+- Mixes from your listening: time of day, On repeat, Most listened to, Forgotten in time, Least listened to,
+  Never played, Second chances, Fresh arrivals, and a deep dive into your most played artist
+- Select: pick several songs, then play, shuffle, queue, favourite or add them to a playlist
+- Hide a folder, from the folder or from a song, and bring it back in the settings
+
+### Removed
+- Nothing
+
+### Changed
+- The menu of a song scrolls, and has your playlists in it
+- "1 track" instead of "1 tracks"
+
 ## v0.1.2
 
 ### Added

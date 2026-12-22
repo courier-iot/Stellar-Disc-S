@@ -82,7 +82,7 @@ fn on_phone() -> truth {
 }
 
 // Everything shorter than five seconds isn't a song.
-fn all_songs() -> list of Song {
+fn all_songs(hidden: list of text) -> list of Song {
   found = [] of Song
   phone_ = on_phone()
   for id in music.songs() {
@@ -112,6 +112,9 @@ fn all_songs() -> list of Song {
     folder = ""
     if length(bits) > 1 {
       set folder = part(path, 0, length(path) - length(bits[length(bits) - 1]) - 1)
+    }
+    if has(hidden, folder) {
+      skip
     }
     key = path
     if phone_ {
@@ -308,7 +311,7 @@ fn groups_of(songs: list of Song, which: list of whole, by: text) -> list of Gro
       set how = "FILE"
     }
     set g.songs = sort_songs(songs, g.songs, how)
-    count = "{length(g.songs)} tracks"
+    count = "{tracks(length(g.songs))}"
     if by == "ALBUM" {
       set g.note = songs[g.songs[0]].artist
     } else if by == "FOLDER" {
@@ -441,4 +444,160 @@ fn reason_for(t: Taste, s: Song, now: whole, local: whole) -> text {
     return "YOUR {["MORNING", "AFTERNOON", "EVENING", "LATE NIGHT"][bucket]} GO-TO"
   }
   return "BACK IN ROTATION"
+}
+
+// ---- your own lists ----
+
+shape Playlist {
+  id: text
+  name: text
+  created: whole
+  songs: list of text
+}
+
+fn as_group(p: Playlist, index: table of text to whole) -> Group {
+  found = [] of whole
+  for k in p.songs {
+    if has(index, k) {
+      add index[k] to found
+    }
+  }
+  return Group {
+    key = "playlist:{p.id}",
+    title = p.name,
+    note = "{tracks(length(found))}",
+    songs = found,
+  }
+}
+
+// The songs with the highest numbers above 0 in 'by', as a mix, if there are enough.
+fn a_mix(key: text, title: text, note: text, by: list of whole, least: whole) -> list of Group {
+  found = [] of whole
+  numbers = [] of whole
+  for n in 0 to length(by) - 1 {
+    if by[n] > 0 {
+      add n to found
+      add by[n] to numbers
+    }
+  }
+  if length(found) < least {
+    return [] of Group
+  }
+  return [Group {
+      key = "mix:{key}",
+      title = title,
+      note = note,
+      songs = first_of(most_first(found, numbers), 50),
+    }]
+}
+
+// Mixes that make themselves from what you play, skip and forget.
+fn mixes_of(songs: list of Song, tastes: table of text to Taste, now: whole, local: whole) -> list of Group {
+  mixes = [] of Group
+  day = 86400000
+  bucket = part_of_day(local)
+  parts = [bucket]
+  for b in 0 to 3 {
+    if b != bucket {
+      add b to parts
+    }
+  }
+  for b in parts {
+    by = [] of whole
+    for s in songs {
+      t = tastes[s.key] else no_taste()
+      total = all_hours(t)
+      if total >= 2 and t.hours[b] * 2 >= total {
+        add t.hours[b] to by
+      } else {
+        add 0 to by
+      }
+    }
+    title = ["Morning starters", "Afternoon flow", "Evening glow", "Late night rotation"][b]
+    for m in a_mix("time{b}", title, "What you play at this time of day", by, 3) {
+      add m to mixes
+    }
+  }
+  again = [] of whole
+  most = [] of whole
+  forgotten = [] of whole
+  least = [] of whole
+  never = [] of whole
+  second = [] of whole
+  fresh = [] of whole
+  by_artist = table of text to whole
+  for n in 0 to length(songs) - 1 {
+    s = songs[n]
+    t = tastes[s.key] else no_taste()
+    full = 0
+    for i in 0 to length(t.when) - 1 {
+      if t.worth[i] > 0.9 and now - t.when[i] < day * 30 {
+        set full = full + 1
+      }
+    }
+    add pass_if(full >= 2, full) to again
+    add pass_if(t.plays >= 2, t.plays) to most
+    add pass_if(t.plays >= 3 and now - t.last > day * 45, t.plays) to forgotten
+    add pass_if(t.plays == 1 or t.plays == 2, 1 + (now - t.last) / 1000) to least
+    add pass_if(t.plays + t.skips == 0, 1 + (n + 1) * 7919 mod 1000) to never
+    add pass_if(t.skips >= 2 and t.skips > t.full, t.skips) to second
+    add pass_if(now - s.added < day * 30, max(1, s.added / 1000)) to fresh
+    if s.artist != "Unknown artist" {
+      set by_artist[s.artist] = (by_artist[s.artist] else 0) + t.plays
+    }
+  }
+  rest = [
+    a_mix("repeat", "On repeat", "Finished again and again this month", again, 3),
+    a_mix("most", "Most listened to", "Your all-time heavy rotation", most, 3),
+    a_mix("forgotten", "Forgotten in time", "Old favourites you haven't played in a while", forgotten, 3),
+    a_mix("least", "Least listened to", "Heard once or twice. Worth another go?", least, 3),
+    a_mix("never", "Never played", "Tracks you've never pressed play on", never, 3),
+    a_mix("second", "Second chances", "Songs you usually skip", second, 3),
+    a_mix("added", "Fresh arrivals", "Added in the last 30 days", fresh, 1),
+  ]
+  for found in rest {
+    for m in found {
+      add m to mixes
+    }
+  }
+  best = ""
+  plays = 0
+  for name in keys(by_artist) {
+    if by_artist[name] > plays {
+      set best = name
+      set plays = by_artist[name]
+    }
+  }
+  if best != "" {
+    theirs = [] of whole
+    for n in 0 to length(songs) - 1 {
+      if songs[n].artist == best {
+        add n to theirs
+      }
+    }
+    if length(theirs) >= 3 {
+      add Group {
+        key = "mix:artist",
+        title = "Deep dive: {best}",
+        note = "Everything from your most played artist",
+        songs = sort_songs(songs, theirs, "ARTIST"),
+      } to mixes
+    }
+  }
+  return mixes
+}
+
+fn pass_if(yes: truth, n: whole) -> whole {
+  if yes {
+    return n
+  }
+  return 0
+}
+
+// "1 track", "2 tracks".
+fn tracks(n: whole) -> text {
+  if n == 1 {
+    return "1 track"
+  }
+  return "{n} tracks"
 }

@@ -4,9 +4,13 @@
 [Perigree](https://github.com/courier-iot/Perigree). It's an app of its own and installs next to the
 original. When it can do everything the original can, the S goes away.
 
-**What it does now (v0.1.2)**
+**What it does now (v0.2.0)**
 
 - Front page with regular picks from your listening, lists that make themselves, and pinned songs
+- Your own playlists: make, rename, pin and delete them, or save any album, artist, folder or mix as one
+- Mixes that make themselves from what you play, finish, skip and forget
+- Pick several songs at once to play, queue, favourite or put in a playlist
+- Hide folders you don't want to see, and bring them back in the settings
 - Library with songs, albums, artists, folders and lists, a search, three orders and letters to jump to
 - Now Playing with the spinning disc, clear view, sleep timer and speed. Swipe sideways for another song,
   down to close; tap twice to pause, and hold for the queue
@@ -17,7 +21,7 @@ original. When it can do everything the original can, the S goes away.
 
 **What it doesn't do yet**
 
-- Your own playlists, and mixes from your listening
+- Mixes by genre, sharing a playlist, and deleting several songs at once
 - Radio, Uplink and Swap
 - Lyrics, videos, and bars that show the real sound
 - The widget, the equalizer, other backdrops, the Ink theme, changing song info, backups and statistics
