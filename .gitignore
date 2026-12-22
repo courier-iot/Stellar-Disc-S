@@ -6,3 +6,4 @@ bin/
 *.p12
 *.key
 pack/version.txt
+up/

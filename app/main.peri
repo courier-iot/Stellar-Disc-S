@@ -5,12 +5,16 @@
 // look.peri    colors, letters, panels and planets
 // space.peri   the stars and the neon sun
 // tunes.peri   the library, its groups and your taste
+// lyrics.peri  finding lyrics and reading them
+// uplink.peri  getting songs from links
 // icons.peri   Google's Material icons as curves
 use "look.peri"
 use "space.peri"
 use "tunes.peri"
+use "lyrics.peri"
+use "uplink.peri"
 use "icons.peri"
-dock canvas, clock, dice, files, fx, music, phone
+dock canvas, clock, dice, files, fx, music, page, phone, portal, vault, web
 
 // A part of the screen that can be touched. 'what' says what it does, and 'n' with what.
 shape Zone {
@@ -44,6 +48,25 @@ shape Settings {
   page: text
   tab: whole
   sort: text
+}
+
+// What came later than Settings, in a file of its own, so that older ones stay readable.
+shape More {
+  bars: truth
+  lyrics: truth
+  // Uplink: every dial or only three, and how they were left.
+  manual: truth
+  quality: whole
+  format: text
+  kbps: whole
+  skip_known: truth
+  play: truth
+}
+
+// One line of the lyrics, split into rows, and where it is.
+shape Sung {
+  y: real
+  rows: list of text
 }
 
 fn read_list(name: text) -> list of text {
@@ -98,7 +121,7 @@ body Disc {
   // What is shown.
   settings = Settings { look = 0, page = "home", tab = 0, sort = "A–Z" }
   l = look("", 0, 0, 0)
-  page = "home"
+  shown_page = "home"
   tab = 0
   order = "A–Z"
   query = ""
@@ -138,6 +161,58 @@ body Disc {
   chosen = table of whole to truth
   news = ""
   news_left = 0.0
+  more_ = More {
+    bars = false,
+    lyrics = false,
+    manual = false,
+    quality = 0,
+    format = "mp3",
+    kbps = 320,
+    skip_known = true,
+    play = false,
+  }
+  levels = [] of real
+  // Lyrics: whose they are, and "looking", "none" or "ready".
+  singing = false
+  lyrics = no_lyrics()
+  lyrics_of = ""
+  lyrics_are = ""
+  sung = [] of Sung
+  sung_for = ""
+  sung_high = 0.0
+  words_moved = 0
+  beat = 0.0
+  // Looking for them by hand.
+  hits = [] of Hit
+  hunting = false
+  want_title = ""
+  want_artist = ""
+  // Which field is typed in: "address", "title", "artist" or "".
+  typing = ""
+  // Uplink.
+  uplinking = false
+  address = ""
+  whole_list = false
+  target = ""
+  for_uplink = false
+  jobs = [] of Job
+  engine = "off"
+  version = ""
+  opened = ""
+  signed_in = false
+  // How far down the list of transmissions begins.
+  jobs_at = 0.0
+  landing = [] of Cargo
+  tries = 0
+  emits order(what: Order)
+  emits stop_job(id: text)
+  emits clear_jobs()
+  emits power()
+  emits update()
+  emits is_known(site_key: text, key: text)
+  emits still_here(names: table of text to truth)
+  emits find_words(what: Quest)
+  emits search_words(what: Quest)
   // Moving things.
   time = 0.0
   spare = 0.0
@@ -191,11 +266,15 @@ body Disc {
     set settings.look = max(0, min(length(all_looks()) - 1, settings.look))
     set l = all_looks()[settings.look]
     if settings.page == "library" {
-      set page = "library"
+      set shown_page = "library"
     }
     set tab = max(0, min(4, settings.tab))
     if settings.sort == "NEWEST" or settings.sort == "ARTIST" {
       set order = settings.sort
+    }
+    set more_ = read More from files.read("more.json") else more_
+    if more_.bars {
+      fx.listen(true)
     }
     for k in (read list of Known from files.read("taste.json") else [] of Known) {
       if length(k.taste.hours) == 4 and length(k.taste.when) == length(k.taste.worth) {
@@ -297,9 +376,460 @@ body Disc {
       set before = kept_before
     }
     set loaded = true
+    set lyrics_of = ""
     send self.gather()
+    send self.count_files()
     send self.sift()
     send self.pick()
+  }
+
+  // Uplink remembers where its files came from, for as long as they're here.
+  on count_files() {
+    // New ones may not be listed yet.
+    if length(landing) > 0 {
+      return
+    }
+    names = table of text to truth
+    for f in hidden_folders {
+      if ends(f, "/Stellar Disc S") {
+        return
+      }
+    }
+    for s in songs {
+      if ends(s.folder, "/Stellar Disc S") {
+        set names[file_of(s)] = true
+      }
+    }
+    emit still_here(names)
+  }
+
+  // ---- what others bring ----
+
+  // Someone shared a link with us.
+  on shared(what: text, about: table of text to text) {
+    found = link_in(about["text"] else "")
+    if found == "" {
+      set news = "There's no link in that"
+      set news_left = 2.0
+    } else {
+      send self.open_uplink()
+      send self.set_address(found)
+    }
+  }
+
+  on open_uplink() {
+    set uplinking = true
+    set open = false
+    set sheet = ""
+    set searching = false
+    set selecting = false
+    set typing = ""
+    phone.keyboard(false)
+    set scrolls["uplink"] = 0.0
+    set signed_in = vault.kept("youtube") != ""
+    emit power()
+  }
+
+  on set_address(words: text) {
+    set address = trim(words)
+    send self.know_address()
+  }
+
+  // A playlist or a single track? The link itself says so.
+  on know_address() {
+    kind = link_kind(address)
+    if kind == "list" {
+      set whole_list = true
+    } else if kind != "" {
+      set whole_list = false
+    }
+  }
+
+  on jobs_are(all: list of Job) {
+    set jobs = all
+  }
+
+  on engine_is(state: text, which: text) {
+    set engine = state
+    set version = which
+  }
+
+  on tell(words: text) {
+    set news = words
+    set news_left = 3.0
+  }
+
+  // Is the song that comes here already? Then its name and length are the same.
+  on met(site_key: text, title: text, artist: text, seconds: whole) {
+    for s in songs {
+      if seconds > 0 and abs(s.seconds - to_real(seconds)) <= 3.0 {
+        if same_song(title, artist, s.title, s.artist) {
+          emit is_known(site_key, s.key)
+          return
+        }
+      }
+    }
+    emit is_known(site_key, "")
+  }
+
+  on arrived(what: Cargo) {
+    if length(what.files) + length(what.known) > 0 {
+      add what to landing
+      set tries = 0
+      send self.land()
+    }
+    if away {
+      count = length(what.files)
+      if count > 0 {
+        phone.notify("uplink", "Uplink", "{tracks(count)} docked in your library")
+      } else if length(what.known) > 0 {
+        phone.notify("uplink", "Uplink", "Already in your library")
+      } else {
+        phone.notify("uplink", "Uplink", "Signal lost: a transmission didn't work")
+      }
+    }
+  }
+
+  // Find the new files in the library. The phone can take a moment to list them.
+  on land() {
+    if length(landing) == 0 or not allowed {
+      return
+    }
+    set ids = [] of whole
+    send self.load()
+    send self.landed()
+  }
+
+  on landed() {
+    places = table of text to whole
+    for n in 0 to length(songs) - 1 {
+      if ends(songs[n].folder, "/Stellar Disc S") {
+        set places[file_of(songs[n])] = n
+      }
+    }
+    missing = 0
+    for c in landing {
+      for f in c.files {
+        if not has(places, f) {
+          set missing = missing + 1
+        }
+      }
+    }
+    if missing > 0 and tries < 5 {
+      set tries = tries + 1
+      clock.ring("land", 1.0)
+      return
+    }
+    all = landing
+    set landing = [] of Cargo
+    for c in all {
+      found = [] of whole
+      names = [] of text
+      for f in c.files {
+        if has(places, f) {
+          add places[f] to found
+          add songs[places[f]].key to names
+        }
+      }
+      for k in c.known {
+        if has(index, k) {
+          add index[k] to found
+          add k to names
+        }
+      }
+      if length(c.files) > 0 {
+        set news = "{tracks(length(c.files))} docked in your library"
+        set news_left = 3.0
+      }
+      for i in 0 to length(lists) - 1 {
+        if lists[i].id == c.target and length(names) > 0 {
+          send self.put_in(i, names)
+        }
+      }
+      if c.play and length(found) > 0 {
+        if length(queue) == 0 {
+          send self.play_list(found, false)
+        } else {
+          for n in found {
+            add n to queue
+          }
+          send self.save_queue()
+        }
+      }
+    }
+  }
+
+  // The YouTube sign-in is done once the page has what only members get.
+  on page_came(where: text) {
+    cookies = page.cookies("https://www.youtube.com")
+    if find(cookies, "SAPISID=") >= 0 {
+      if vault.keep("youtube", cookies) {
+        set signed_in = true
+        set news = "Signed in. Uplink uses your account for YouTube."
+      } else {
+        set news = "Your phone couldn't keep the sign-in"
+      }
+      set news_left = 3.0
+      page.close()
+      page.forget()
+    }
+  }
+
+  // ---- lyrics ----
+
+  // Those of the song that's on: kept ones, or new ones if that's wanted.
+  on get_lyrics(n: whole) {
+    s = songs[n]
+    set lyrics_of = s.key
+    set lyrics = no_lyrics()
+    set sung_for = ""
+    set scrolls["words"] = 0.0
+    set words_moved = 0
+    kept = files.read(lyrics_file(s.key)) else ""
+    if trim(kept) != "" {
+      set lyrics = read_lyrics(kept, "saved")
+      set lyrics_are = "ready"
+    } else if more_.lyrics {
+      set lyrics_are = "looking"
+      emit find_words(quest_for(s))
+    } else {
+      set lyrics_are = "none"
+    }
+  }
+
+  on lyrics_found(key: text, source: text, words: text) {
+    files.make_folder("lyrics") else { }
+    keep(lyrics_file(key), words)
+    if key == lyrics_of {
+      set lyrics = read_lyrics(words, source)
+      set lyrics_are = "ready"
+      set sung_for = ""
+      set scrolls["words"] = 0.0
+      set words_moved = 0
+    }
+  }
+
+  on no_lyrics_found(key: text) {
+    if key == lyrics_of and lyrics_are == "looking" {
+      set lyrics_are = "none"
+      set news = "No lyrics found. SEARCH lets you look by hand."
+      set news_left = 3.0
+      if length(lyrics.verses) > 0 or lyrics.plain != "" {
+        set lyrics_are = "ready"
+      }
+    }
+  }
+
+  on hits_are(list_: list of Hit) {
+    set hits = list_
+    set hunting = false
+    set scrolls["sheet"] = 0.0
+  }
+
+  on hunt_lyrics() {
+    if trim(want_title) == "" or at < 0 or at >= length(queue) {
+      return
+    }
+    set hunting = true
+    set hits = [] of Hit
+    set typing = ""
+    phone.keyboard(false)
+    emit search_words(Quest { key = songs[queue[at]].key, title = trim(want_title), artist = trim(want_artist), album = "Unknown album", seconds = 0 })
+  }
+
+  on file_picked(path: text, name: text) {
+    if path == "" or lyrics_of == "" {
+      return
+    }
+    words = files.read(path) else ""
+    files.remove(path) else { }
+    if trim(words) == "" {
+      set news = "I couldn't read that file"
+      set news_left = 2.0
+    } else {
+      send self.lyrics_found(lyrics_of, "saved", words)
+    }
+  }
+
+  on act_lyrics(what: text, n: whole) {
+    if at < 0 or at >= length(queue) {
+      return
+    }
+    s = songs[queue[at]]
+    if what == "lyrics" {
+      set singing = not singing
+      set clear = false
+    } else if what == "verse" {
+      if n < length(lyrics.verses) {
+        long = s.seconds
+        if not waiting and music.length() > 0.0 {
+          set long = music.length()
+        }
+        set words_moved = 0
+        send self.seek_to(max(0.0, min(1.0, lyrics.verses[n].at / max(1.0, long))))
+      }
+    } else if what == "find words" {
+      set lyrics_are = "looking"
+      set news = "Searching lrclib.net…"
+      set news_left = 2.0
+      emit find_words(quest_for(s))
+    } else if what == "search words" {
+      set want_title = s.title
+      set want_artist = artist_of(quest_for(s))
+      set scrolls["sheet"] = 0.0
+      set sheet = "match"
+      send self.hunt_lyrics()
+    } else if what == "hunt" {
+      send self.hunt_lyrics()
+    } else if what == "hit" {
+      if n < length(hits) {
+        send self.lyrics_found(s.key, hits[n].source, hits[n].words)
+      }
+      set typing = ""
+      phone.keyboard(false)
+      set sheet = ""
+    } else if what == "type" {
+      set typing = ["title", "artist"][n]
+      phone.keyboard(true)
+    } else if what == "paste words" {
+      words = phone.paste()
+      if trim(words) == "" {
+        set news = "Copy some lyrics first"
+        set news_left = 2.0
+      } else {
+        send self.lyrics_found(s.key, "pasted", words)
+      }
+    } else if what == "import words" {
+      phone.pick("import.lrc", "*/*")
+    } else if what == "remove words" {
+      files.remove(lyrics_file(s.key)) else { }
+      set lyrics = no_lyrics()
+      set lyrics_are = "none"
+    }
+  }
+
+  // ---- touching Uplink ----
+
+  on act_uplink(what: text, n: whole) {
+    if what != "address" and typing == "address" {
+      set typing = ""
+      phone.keyboard(false)
+    }
+    if what == "uplink" {
+      send self.open_uplink()
+    } else if what == "leave uplink" {
+      set uplinking = false
+    } else if what == "address" {
+      set typing = "address"
+      phone.keyboard(true)
+    } else if what == "paste" {
+      words = phone.paste()
+      found = link_in(words)
+      if found == "" {
+        set news = "Copy a link first"
+        set news_left = 2.0
+      } else {
+        send self.set_address(found)
+      }
+    } else if what == "clear address" {
+      set address = ""
+    } else if what == "whole" {
+      set whole_list = n == 1
+    } else if what == "manual" {
+      set more_.manual = n == 1
+    } else if what == "quality" {
+      set more_.quality = n
+    } else if what == "format" {
+      set more_.format = ["mp3", "m4a", "opus", "best"][n]
+    } else if what == "kbps" {
+      set more_.kbps = n
+    } else if what == "skip" {
+      set more_.skip_known = not more_.skip_known
+    } else if what == "play new" {
+      set more_.play = not more_.play
+    } else if what == "bars" {
+      set more_.bars = not more_.bars
+      set levels = [] of real
+      fx.listen(more_.bars)
+    } else if what == "auto lyrics" {
+      set more_.lyrics = not more_.lyrics
+      if more_.lyrics and lyrics_are == "none" {
+        set lyrics_of = ""
+      }
+    } else if what == "target" {
+      if n < 0 {
+        set target = ""
+      } else {
+        set target = lists[n].id
+      }
+    } else if what == "target new" {
+      set for_uplink = true
+      set adding = [] of text
+      send self.question("new", "")
+    } else if what == "transmit" {
+      send self.transmit()
+    } else if what == "stop job" {
+      if n < length(jobs) {
+        emit stop_job(jobs[n].wish.id)
+      }
+    } else if what == "clear jobs" {
+      emit clear_jobs()
+    } else if what == "job more" {
+      if n < length(jobs) {
+        if opened == jobs[n].wish.id {
+          set opened = ""
+        } else {
+          set opened = jobs[n].wish.id
+        }
+      }
+    } else if what == "sign in" {
+      if signed_in {
+        vault.drop("youtube")
+        set signed_in = false
+        set news = "Signed out"
+        set news_left = 2.0
+      } else if on_phone() {
+        page.open("https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F")
+      } else {
+        set news = "Signing in works in the phone app"
+        set news_left = 3.0
+      }
+    } else if what == "update engine" {
+      emit update()
+    } else {
+      send self.act_lyrics(what, n)
+      return
+    }
+    keep("more.json", to_json(more_))
+  }
+
+  on transmit() {
+    found = link_in(address)
+    if found == "" {
+      return
+    }
+    w = Order {
+      id = "{clock.now()}{dice.roll(100, 999)}",
+      address = found,
+      format = more_.format,
+      kbps = more_.kbps,
+      whole_list = whole_list,
+      target = target,
+      play = more_.play,
+      skip_known = more_.skip_known,
+    }
+    if not more_.manual {
+      set w.format = ["m4a", "mp3", "mp3"][more_.quality]
+      set w.kbps = [320, 192, 96][more_.quality]
+      set w.skip_known = true
+    } else if w.format == "best" {
+      set w.kbps = 0
+    }
+    emit order(w)
+    set address = ""
+    // Show what's on its way.
+    set scrolls["uplink"] = max(0.0, jobs_at - 80.0)
+    phone.buzz(0.02)
   }
 
   // The queue from last time, paused where it was.
@@ -539,6 +1069,9 @@ body Disc {
       } else {
         send self.save_lists()
       }
+      if for_uplink {
+        set target = lists[length(lists) - 1].id
+      }
       set adding = [] of text
       set selecting = false
       set chosen = table of whole to truth
@@ -563,6 +1096,7 @@ body Disc {
 
   on no_question() {
     set ask_ = ""
+    set for_uplink = false
     phone.keyboard(false)
   }
 
@@ -947,7 +1481,7 @@ body Disc {
   }
 
   on save_settings() {
-    set settings.page = page
+    set settings.page = shown_page
     set settings.tab = tab
     set settings.sort = order
     keep("settings.json", to_json(settings))
@@ -966,8 +1500,9 @@ body Disc {
     set away = true
     send self.tidy()
     send self.save_queue()
-    if searching {
+    if searching or typing != "" {
       set searching = false
+      set typing = ""
       phone.keyboard(false)
     }
   }
@@ -983,6 +1518,9 @@ body Disc {
 
   // The sleep timer: over the last 15 seconds the music gets softer.
   on rang(name: text) {
+    if name == "land" {
+      send self.land()
+    }
     if name != "sleep" or sleep_at == 0 {
       return
     }
@@ -1049,8 +1587,11 @@ body Disc {
       } else if sideways and strip.what != "" {
         set dragged = strip.what
       } else if open {
+        panel_ = named(zones, "words")
         if sideways {
           set dragged = "slide"
+        } else if singing and start_y >= panel_.y and start_y < panel_.y + panel_.h {
+          set dragged = "page"
         } else {
           set dragged = "pull"
         }
@@ -1074,9 +1615,9 @@ body Disc {
       set fling = -dy * 60.0
       set flinging = "sheet"
     } else if dragged == "page" {
-      send self.scroll_by(self_page(open, page, tab, in_group), -dy)
+      send self.scroll_by(self_page(open, singing, uplinking, shown_page, tab, in_group), -dy)
       set fling = -dy * 60.0
-      set flinging = self_page(open, page, tab, in_group)
+      set flinging = self_page(open, singing, uplinking, shown_page, tab, in_group)
     } else if dragged != "" and dragged != "mini" {
       send self.scroll_by(dragged, -dx)
       set fling = -dx * 60.0
@@ -1087,13 +1628,17 @@ body Disc {
   on scroll_by(what: text, much: real) {
     most = limits[what] else 0.0
     set scrolls[what] = max(0.0, min(most, (scrolls[what] else 0.0) + much))
+    if what == "words" {
+      // The lyrics wait a moment before they go along again.
+      set words_moved = clock.now()
+    }
   }
 
   on wheel(amount: real) {
     if sheet != "" {
       send self.scroll_by("sheet", amount * 60.0)
     } else {
-      send self.scroll_by(self_page(open, page, tab, in_group), amount * 60.0)
+      send self.scroll_by(self_page(open, singing, uplinking, shown_page, tab, in_group), amount * 60.0)
     }
   }
 
@@ -1137,14 +1682,18 @@ body Disc {
         set rise = max(0.0, 1.0 - pull / canvas.height())
         set pull = 0.0
         set open = false
+      } else if pull < -70.0 and not singing {
+        set singing = true
+        set clear = false
       }
     } else if how == "" {
       set fling = 0.0
       z = zone_at(zones, x, y)
       if z.what != "" {
         send self.act(z.what, z.n)
-      } else if searching {
+      } else if searching or typing != "" {
         set searching = false
+        set typing = ""
         phone.keyboard(false)
       }
     }
@@ -1288,13 +1837,13 @@ body Disc {
       set scrolls["sheet"] = 0.0
       set sheet = what
     } else if what == "library" or what == "home" {
-      set page = what
+      set shown_page = what
       set in_group = false
       set searching = false
       phone.keyboard(false)
       send self.save_settings()
     } else if what == "find" {
-      set page = "library"
+      set shown_page = "library"
       set in_group = false
       set tab = 0
       set scrolls["songs"] = 0.0
@@ -1350,6 +1899,8 @@ body Disc {
   on act_sheet(what: text, n: whole) {
     if what == "shade" {
       set sheet = ""
+      set typing = ""
+      phone.keyboard(false)
     } else if what == "queue song" {
       send self.note_heard(false)
       send self.go(n, true)
@@ -1435,6 +1986,7 @@ body Disc {
       set sheet = ""
     } else {
       send self.act_lists(what, n)
+      send self.act_uplink(what, n)
     }
   }
 
@@ -1459,7 +2011,7 @@ body Disc {
     for k in these {
       add songs[k].key to names
     }
-    done = true
+    done = has(own_acts(), what)
     if what == "own" {
       send self.open_group(own[n])
     } else if what == "mix" {
@@ -1597,8 +2149,17 @@ body Disc {
       send self.no_question()
     } else if sheet != "" {
       set sheet = ""
+      set typing = ""
+      phone.keyboard(false)
+    } else if open and singing {
+      set singing = false
     } else if open {
       set open = false
+    } else if typing != "" {
+      set typing = ""
+      phone.keyboard(false)
+    } else if uplinking {
+      set uplinking = false
     } else if searching {
       set searching = false
       phone.keyboard(false)
@@ -1607,10 +2168,10 @@ body Disc {
       set chosen = table of whole to truth
     } else if in_group {
       set in_group = false
-    } else if page == "library" and query != "" {
+    } else if shown_page == "library" and query != "" {
       set query = ""
       send self.sift()
-    } else if page == "library" {
+    } else if shown_page == "library" {
       send self.act("home", 0)
     } else if music.playing() {
       phone.hide()
@@ -1630,6 +2191,14 @@ body Disc {
       if length(entry) < 80 {
         set entry = "{entry}{letter}"
       }
+    } else if typing == "address" {
+      // Several letters can come at once, so the address changes here and not a moment later.
+      set address = "{address}{letter}"
+      send self.know_address()
+    } else if typing == "title" {
+      set want_title = "{want_title}{letter}"
+    } else if typing == "artist" {
+      set want_artist = "{want_artist}{letter}"
     } else if searching {
       set query = "{query}{letter}"
       set scrolls["songs"] = 0.0
@@ -1643,6 +2212,24 @@ body Disc {
         set entry = part(entry, 0, length(entry) - 1)
       } else if name == "enter" {
         send self.answered()
+      }
+    } else if typing != "" {
+      if name == "backspace" {
+        if typing == "address" and length(address) > 0 {
+          set address = part(address, 0, length(address) - 1)
+          send self.know_address()
+        } else if typing == "title" and length(want_title) > 0 {
+          set want_title = part(want_title, 0, length(want_title) - 1)
+        } else if typing == "artist" and length(want_artist) > 0 {
+          set want_artist = part(want_artist, 0, length(want_artist) - 1)
+        }
+      } else if name == "enter" {
+        if typing == "address" {
+          set typing = ""
+          phone.keyboard(false)
+        } else {
+          send self.hunt_lyrics()
+        }
       }
     } else if searching {
       if name == "backspace" and length(query) > 0 {
@@ -1674,6 +2261,7 @@ body Disc {
     }
     seconds = min(0.1, spare)
     set spare = 0.0
+    set beat = seconds
     if unsaved and not busy {
       send self.save_queue()
     }
@@ -1800,9 +2388,11 @@ body Disc {
       draw_stars(stars, 0.0, w, h, h, 0.0, space, l)
       if not allowed {
         send self.draw_ask(w, h)
+      } else if uplinking {
+        send self.draw_uplink(w, h)
       } else if in_group {
         send self.draw_group(w, h)
-      } else if page == "library" {
+      } else if shown_page == "library" {
         send self.draw_library(w, h)
       } else {
         send self.draw_home(w, h)
@@ -1965,7 +2555,7 @@ body Disc {
       set current = queue[at]
     }
     if length(songs) == 0 {
-      empty_page("◎", "NO MUSIC YET", "Put music files in your Music folder, and they show up here.", w / 2.0, y + 40.0, l.one)
+      empty_page("◎", "NO MUSIC YET", "Put music files in your Music folder, or pull some in with Uplink.", w / 2.0, y + 40.0, l.one)
       set y = y + 240.0
     } else if length(picks) > 0 {
       n = picks[0]
@@ -2056,6 +2646,16 @@ body Disc {
       w = chip_width("▤ FULL LIBRARY"),
       h = 42.0,
       what = "library",
+      n = 0,
+    } to making
+    up_x = 24.0 + chip_width("▤ FULL LIBRARY")
+    chip("⇣ UPLINK", up_x, y, false, l.one)
+    add Zone {
+      x = up_x,
+      y = y - 6.0,
+      w = chip_width("⇣ UPLINK"),
+      h = 42.0,
+      what = "uplink",
       n = 0,
     } to making
     set y = y + 44.0
@@ -2226,6 +2826,7 @@ body Disc {
     line_ = "{length(songs)} TRACKS"
     say(line_, 52.0, 40.0, 11.0, 0, 2.0, low())
     icon("settings", w - 40.0, 20.0, 24.0, low())
+    icon("cloud_download", w - 88.0, 20.0, 24.0, l.one)
     y = 68.0
     color = faint(l.one, 0.6)
     if searching {
@@ -2261,6 +2862,7 @@ body Disc {
     head = [] of Zone
     add Zone { x = 4.0, y = 8.0, w = 48.0, h = 48.0, what = "home", n = 0 } to head
     add Zone { x = w - 52.0, y = 8.0, w = 48.0, h = 48.0, what = "settings", n = 0 } to head
+    add Zone { x = w - 100.0, y = 8.0, w = 48.0, h = 48.0, what = "uplink", n = 0 } to head
     add Zone { x = 16.0, y = 68.0, w = w - 32.0, h = 42.0, what = "find", n = 0 } to head
     if query != "" {
       icon("close", w - 46.0, 80.0, 18.0, low())
@@ -2272,7 +2874,7 @@ body Disc {
     set making = [] of Zone
     canvas.only(0.0, y, w, bottom - y)
     if length(songs) == 0 {
-      empty_page("◎", "NO SIGNALS FOUND", "Put music files in your Music folder, and they show up here.", w / 2.0, y + 40.0, l.one)
+      empty_page("◎", "NO SIGNALS FOUND", "Put music files in your Music folder, or pull some in with Uplink.", w / 2.0, y + 40.0, l.one)
     } else if tab == 0 {
       send self.draw_songs(w, y, bottom)
     } else if tab == 1 {
@@ -2745,7 +3347,13 @@ body Disc {
       n = n,
     } to making
     r = disc_room * 0.43 * (1.0 - 0.12 * min(1.0, abs(slide) / w)) * (1.0 - gone * 0.25)
-    if gone < 1.0 {
+    if singing {
+      deep = low_ - 14.0 - disc_top
+      if sideways {
+        set deep = h - 90.0
+      }
+      send self.draw_words(n, disc_x - room / 2.0 - 8.0, disc_top, room + 16.0, deep)
+    } else if gone < 1.0 {
       send self.draw_disc(n, disc_x + slide, disc_y + gone * gone * h, r)
     }
     send self.draw_controls(n, left, room, low_)
@@ -2756,6 +3364,10 @@ body Disc {
     s = songs[n]
     breath = 0.75 + 0.125 * (1.0 + sin(time * 128.6))
     energy = (breath - 0.75) * 2.0 * live
+    if length(levels) == 36 {
+      // The low tones give the beat.
+      set energy = min(1.0, (levels[0] + levels[1] + levels[2] + levels[3] + levels[4]) / 5.0) * live
+    }
     disc = r * 0.8
     // The record is drawn once for each song, and then only turned.
     full = max(40.0, floor_real(min(canvas.width(), canvas.height()) * 0.4))
@@ -2849,16 +3461,32 @@ body Disc {
     if clear {
       set clear_ = "◑ CLEAR VIEW"
     }
-    widths = chip_width(clear_) + chip_width(sleeping) + 22.0 + chip_width(pace) + 16.0
+    // The clear view only is about the disc, so it makes room while the lyrics are there.
+    widths = chip_width("LYRICS") + chip_width(sleeping) + 22.0 + chip_width(pace) + 16.0
+    if not singing {
+      set widths = widths + chip_width(clear_) + 8.0
+    }
     set limits["chips"] = max(0.0, widths - room)
     x = middle - widths / 2.0
     if widths > room {
       set x = left - (scrolls["chips"] else 0.0)
     }
     canvas.only(left, y - 4.0, room, 40.0)
-    chip(clear_, x, y, clear, l.one)
-    add Zone { x = x, y = y - 6.0, w = chip_width(clear_), h = 42.0, what = "clear", n = 0 } to making
-    set x = x + chip_width(clear_) + 8.0
+    if not singing {
+      chip(clear_, x, y, clear, l.one)
+      add Zone { x = x, y = y - 6.0, w = chip_width(clear_), h = 42.0, what = "clear", n = 0 } to making
+      set x = x + chip_width(clear_) + 8.0
+    }
+    chip("LYRICS", x, y, singing, l.one)
+    add Zone {
+      x = x,
+      y = y - 6.0,
+      w = chip_width("LYRICS"),
+      h = 42.0,
+      what = "lyrics",
+      n = 0,
+    } to making
+    set x = x + chip_width("LYRICS") + 8.0
     if sleep_at > 0 or sleep_end {
       cut(x, y, chip_width(sleeping) + 22.0, 30.0, 8.0)
       canvas.fill(faint(l.one, 0.25))
@@ -2881,10 +3509,25 @@ body Disc {
     set y = top + 104.0
     step = (room + 3.0) / 36.0
     level = 0.06 + 0.94 * live
+    real_ = [] of real
+    if more_.bars and playing {
+      set real_ = fx.levels(36)
+    }
+    if length(real_) == 36 or length(levels) == 36 and more_.bars {
+      // What is really heard. A bar jumps up and falls slowly, also when the music stops.
+      calm = [] of real
+      for i in 0 to 35 {
+        add max(real_[i] else 0.0, (levels[i] else 0.0) * power(0.82, max(1, round(beat * 60.0)))) to calm
+      }
+      set levels = calm
+    }
     for i in 0 to 35 {
       k = to_real(i)
       v = (sin((time * 3.1 + k * 0.7) * 57.3) * 0.5 + 0.5) * (sin((time * 1.7 + k * 0.23) * 57.3) * 0.5 + 0.5)
       set v = v + 0.25 * (sin((time * 7.3 + k * 1.9) * 57.3) * 0.5 + 0.5)
+      if length(levels) == 36 {
+        set v = levels[i]
+      }
       tall = 34.0 * (0.08 + 0.92 * min(1.0, v) * level)
       canvas.box(left + k * step, y + 34.0 - tall, step - 3.0, tall, canvas.linear(0.0, y, 0.0, y + 34.0, [l.two, l.one]))
     }
@@ -2958,6 +3601,473 @@ body Disc {
     }
   }
 
+  // The lyrics, on a card in place of the disc. Those with times go along with the song.
+  on draw_words(n: whole, x: real, y: real, w: real, high_: real) {
+    s = songs[n]
+    if lyrics_of != s.key {
+      send self.get_lyrics(n)
+    }
+    glass(x, y, w, high_, 14.0, faint(l.one, 0.5), 0.0, faint(panel(), 0.92))
+    // The chips at the bottom, in as many rows as they need.
+    names = ["FIND ONLINE", "SEARCH", "PASTE", "IMPORT"]
+    acts = ["find words", "search words", "paste words", "import words"]
+    if lyrics_are == "ready" {
+      add "REMOVE" to names
+      add "remove words" to acts
+    }
+    rows = [[] of whole]
+    widths = [0.0]
+    for i in 0 to length(names) - 1 {
+      wide_ = chip_width(names[i])
+      last_ = length(rows) - 1
+      if widths[last_] + wide_ > w - 24.0 and widths[last_] > 0.0 {
+        add [] of whole to rows
+        add 0.0 to widths
+        set last_ = last_ + 1
+      }
+      add i to rows[last_]
+      set widths[last_] = widths[last_] + wide_ + 8.0
+    }
+    foot = y + high_ - 6.0 - to_real(length(rows)) * 38.0
+    view = foot - y - 20.0
+    middle = x + w / 2.0
+    add Zone { x = x, y = y, w = w, h = high_, what = "words", n = 0 } to making
+    if lyrics_are == "ready" {
+      say_middle("from {lyrics.source}", middle, foot - 14.0, 10.0, 0, 0.0, low())
+      room = w - 56.0
+      need = "{s.key} {round(room)}"
+      if sung_for != need {
+        send self.set_rows(room, need, view)
+      } else if length(lyrics.verses) > 0 {
+        send self.draw_verses(x, y, w, view)
+      } else {
+        canvas.only(x + 2.0, y + 4.0, w - 4.0, view)
+        set limits["words"] = max(0.0, sung_high + 36.0 - view)
+        ry = y + 18.0 - (scrolls["words"] else 0.0)
+        for part_ in sung {
+          for row in part_.rows {
+            if ry > y - 24.0 and ry < y + view {
+              say_middle(row, middle, ry, 16.0, 2, 0.2, high())
+            }
+            set ry = ry + 24.0
+          }
+        }
+        canvas.everywhere()
+      }
+    } else if lyrics_are == "looking" {
+      // Something that turns, for as long as it takes.
+      canvas.new_path()
+      canvas.arc_to(middle, y + view / 2.0, 18.0, time * 260.0, 250.0)
+      canvas.stroke(3.0, l.one)
+    } else {
+      ry = y + max(20.0, view / 2.0 - 50.0)
+      say_middle("No lyrics for this track yet.", middle, ry, 15.0, 3, 0.3, high())
+      for row in rows_of("Find them online, search by hand, paste them, or import an .lrc file.", 13.0, 2, w - 60.0, 3) {
+        set ry = ry + 24.0
+        say_middle(row, middle, ry, 13.0, 2, 0.3, low())
+      }
+    }
+    cy = foot
+    for r in 0 to length(rows) - 1 {
+      cx = middle - (widths[r] - 8.0) / 2.0
+      for i in rows[r] {
+        chip(names[i], cx, cy + 2.0, false, l.one)
+        add Zone {
+          x = cx,
+          y = cy - 2.0,
+          w = chip_width(names[i]),
+          h = 38.0,
+          what = acts[i],
+          n = 0,
+        } to making
+        set cx = cx + chip_width(names[i]) + 8.0
+      }
+      set cy = cy + 38.0
+    }
+  }
+
+  // Split the lyrics into rows, once for each width.
+  on set_rows(room: real, need: text, view: real) {
+    set sung = [] of Sung
+    set sung_for = need
+    y = 0.0
+    if length(lyrics.verses) > 0 {
+      for v in lyrics.verses {
+        t = v.words
+        if t == "" {
+          set t = "♪"
+        }
+        rows = wrap(t, 17.0, 4, room / 1.14)
+        add Sung { y = y, rows = rows } to sung
+        set y = y + 20.0 + to_real(length(rows)) * 24.0
+      }
+    } else {
+      for t in split(lyrics.plain, "\n") {
+        rows = wrap(t, 16.0, 2, room)
+        add Sung { y = y, rows = rows } to sung
+        set y = y + to_real(length(rows)) * 24.0
+      }
+    }
+    set sung_high = y
+  }
+
+  on draw_verses(x: real, y: real, w: real, view: real) {
+    place = begin_at
+    if not waiting {
+      set place = music.position()
+    }
+    now = 0
+    for i in 0 to length(lyrics.verses) - 1 {
+      if lyrics.verses[i].at <= place + 0.3 {
+        set now = i
+      }
+    }
+    // The first line can be in the middle, and the last one too.
+    pad = min(120.0, view / 3.0)
+    set limits["words"] = max(0.0, sung_high + pad * 2.0 - view)
+    if clock.now() - words_moved > 3000 and dragged != "page" {
+      goal = sung[now].y + pad + to_real(length(sung[now].rows)) * 12.0 + 10.0 - view / 3.0
+      set goal = max(0.0, min(limits["words"], goal))
+      from = scrolls["words"] else 0.0
+      if abs(goal - from) > view * 2.0 {
+        set scrolls["words"] = goal
+      } else {
+        set scrolls["words"] = from + (goal - from) * min(1.0, beat * 6.0)
+      }
+    }
+    canvas.only(x + 2.0, y + 4.0, w - 4.0, view)
+    for i in 0 to length(sung) - 1 {
+      top = y + pad + sung[i].y - (scrolls["words"] else 0.0)
+      tall = 20.0 + to_real(length(sung[i].rows)) * 24.0
+      if top + tall > y and top < y + view {
+        far = to_real(abs(i - now))
+        fade = max(0.35, min(1.0, 1.0 - far * 0.18))
+        size = 17.0
+        color = faint(high(), 0.85 * fade)
+        if i == now {
+          set size = 19.0
+          set color = l.one
+          canvas.round_box(x + 14.0, top + 2.0, w - 28.0, tall - 4.0, 10.0, faint(l.one, 0.12))
+        } else if i < now {
+          set color = faint(low(), 0.6 * fade)
+        }
+        for k in 0 to length(sung[i].rows) - 1 {
+          say_middle(sung[i].rows[k], x + w / 2.0, top + 11.0 + to_real(k) * 24.0 - (size - 17.0) / 2.0, size, 4, 0.0, color)
+        }
+        up = max(0.0, y - top)
+        down_ = max(0.0, top + tall - y - view)
+        add Zone {
+          x = x,
+          y = top + up,
+          w = w,
+          h = max(0.0, tall - up - down_),
+          what = "verse",
+          n = i,
+        } to making
+      }
+    }
+    canvas.everywhere()
+  }
+
+  // ---- Uplink ----
+
+  on draw_uplink(w: real, h: real) {
+    bottom = h - mini_room(length(queue))
+    top = 64.0
+    canvas.only(0.0, top, w, bottom - top)
+    y = top - (scrolls["uplink"] else 0.0)
+    room = w - 32.0
+    // Three choices, or all the dials.
+    pair = ["◉ AUTOPILOT", "MANUAL CONTROL"]
+    x = 16.0
+    for i in 0 to 1 {
+      chip(pair[i], x, y + 6.0, more_.manual == (i == 1), l.one)
+      add Zone { x = x, y = y, w = chip_width(pair[i]), h = 42.0, what = "manual", n = i } to making
+      set x = x + chip_width(pair[i]) + 8.0
+    }
+    t = "Pick how good it should be. Uplink handles the rest."
+    if more_.manual {
+      set t = "Every dial: formats, bitrates and what to skip."
+    }
+    say_fit(t, 16.0, y + 46.0, 12.0, 2, 0.3, room, low())
+    set y = y + 80.0
+    // The link.
+    label("SIGNAL SOURCE", y)
+    set y = y + 24.0
+    color = faint(l.one, 0.6)
+    if typing == "address" {
+      set color = l.one
+    }
+    glass(16.0, y, room, 46.0, 8.0, color, 0.0, faint(panel(), 0.85))
+    icon("link", 28.0, y + 14.0, 18.0, l.one)
+    set t = address
+    while wide(t, 13.0, 0, 0.0) > room - 124.0 and length(t) > 1 {
+      set t = part(t, 1, length(t))
+    }
+    if address == "" and typing != "address" {
+      say("https://…", 56.0, y + 14.0, 13.0, 0, 0.0, low())
+    }
+    say(t, 56.0, y + 14.0, 13.0, 0, 0.0, high())
+    if typing == "address" and time * 1.6 - to_real(floor(time * 1.6)) < 0.6 {
+      canvas.box(57.0 + wide(t, 13.0, 0, 0.0), y + 13.0, 2.0, 20.0, l.one)
+    }
+    add Zone { x = 16.0, y = y, w = room, h = 46.0, what = "address", n = 0 } to making
+    if address == "" {
+      paste_w = wide("PASTE", 12.0, 1, 2.0)
+      say("PASTE", w - 32.0 - paste_w, y + 15.0, 12.0, 1, 2.0, l.one)
+      add Zone {
+        x = w - 48.0 - paste_w,
+        y = y,
+        w = paste_w + 32.0,
+        h = 46.0,
+        what = "paste",
+        n = 0,
+      } to making
+    } else {
+      icon("close", w - 50.0, y + 14.0, 18.0, low())
+      add Zone { x = w - 68.0, y = y, w = 52.0, h = 46.0, what = "clear address", n = 0 } to making
+    }
+    set y = y + 54.0
+    say_fit("YouTube, SoundCloud, Bandcamp and 1,000+ other stations.", 16.0, y, 12.0, 2, 0.3, room, low())
+    set y = y + 34.0
+    // Only ask about playlists when the link is one.
+    kind = link_kind(address)
+    if kind == "list" or kind == "one in a list" or more_.manual {
+      label("CONVOY DETECTED", y)
+      set y = y + 22.0
+      set x = 16.0
+      names = ["JUST THIS ONE", "THE WHOLE PLAYLIST"]
+      for i in 0 to 1 {
+        chip(names[i], x, y, whole_list == (i == 1), l.one)
+        add Zone {
+          x = x,
+          y = y - 6.0,
+          w = chip_width(names[i]),
+          h = 42.0,
+          what = "whole",
+          n = i,
+        } to making
+        set x = x + chip_width(names[i]) + 8.0
+      }
+      set y = y + 38.0
+      set t = ""
+      if kind == "list" {
+        set t = "That's a playlist or album. Beaming down every track."
+      } else if kind == "one in a list" {
+        set t = "This track flies with a playlist. Just this one is picked."
+      } else if kind == "one" {
+        set t = "That's a single track."
+      }
+      if t != "" {
+        say_fit(t, 16.0, y, 12.0, 2, 0.3, room, low())
+        set y = y + 18.0
+      }
+      set y = y + 16.0
+    }
+    choices = [] of text
+    acts = [] of text
+    numbers = [] of whole
+    lit = 0
+    if not more_.manual {
+      label("SIGNAL STRENGTH", y)
+      set y = y + 22.0
+      set y = y + chips_at(["★ BEST", "BALANCED", "DATA SAVER"], more_.quality, 16.0, y, room, l)
+      for z in chip_zones(["★ BEST", "BALANCED", "DATA SAVER"], "quality", [0, 1, 2], 16.0, y - 38.0 * to_real(chip_rows(["★ BEST", "BALANCED", "DATA SAVER"], room)), room) {
+        add z to making
+      }
+      set t = [
+        "The original signal, nothing lost. About 4–5 MB a song.",
+        "Plays on anything, even old car stereos. About 6 MB a song.",
+        "Light on storage and data. About 3 MB a song.",
+      ][more_.quality]
+      say_fit(t, 16.0, y, 12.0, 2, 0.3, room, l.ink)
+      set y = y + 34.0
+    } else {
+      label("AUDIO FORMAT", y)
+      set y = y + 22.0
+      set choices = ["MP3", "M4A", "OPUS", "ORIGINAL"]
+      for i in 0 to 3 {
+        if more_.format == ["mp3", "m4a", "opus", "best"][i] {
+          set lit = i
+        }
+      }
+      for z in chip_zones(choices, "format", [0, 1, 2, 3], 16.0, y, room) {
+        add z to making
+      }
+      set y = y + chips_at(choices, lit, 16.0, y, room, l)
+      set t = [
+        "Plays everywhere. Re-encoded, so pick a high bitrate.",
+        "AAC audio. Often the original on YouTube, so no quality lost.",
+        "Small files, great quality. Without a cover in the file.",
+        "Best audio stream exactly as the site serves it.",
+      ][lit]
+      say_fit(t, 16.0, y, 12.0, 2, 0.3, room, l.ink)
+      set y = y + 34.0
+      if more_.format != "best" {
+        label("BITRATE", y)
+        set y = y + 22.0
+        set lit = -1
+        for i in 0 to 3 {
+          if more_.kbps == [320, 256, 192, 128][i] {
+            set lit = i
+          }
+        }
+        for z in chip_zones(["320K", "256K", "192K", "128K"], "kbps", [320, 256, 192, 128], 16.0, y, room) {
+          add z to making
+        }
+        set y = y + chips_at(["320K", "256K", "192K", "128K"], lit, 16.0, y, room, l) + 12.0
+      }
+    }
+    // Where it goes.
+    label("DOCK IT IN", y)
+    set y = y + 22.0
+    say("✓ LIBRARY · Music/Stellar Disc S", 16.0, y, 12.0, 1, 0.5, l.one)
+    set y = y + 28.0
+    set choices = ["NO PLAYLIST"]
+    set numbers = [-1]
+    set lit = 0
+    for i in 0 to length(lists) - 1 {
+      add fit(upper(lists[i].name), 12.0, 1, 2.0, room - 60.0) to choices
+      add i to numbers
+      if lists[i].id == target {
+        set lit = i + 1
+      }
+    }
+    for z in chip_zones(choices, "target", numbers, 16.0, y, room) {
+      add z to making
+    }
+    set y = y + chips_at(choices, lit, 16.0, y, room, l)
+    chip("+ NEW PLAYLIST", 16.0, y, false, l.one)
+    add Zone {
+      x = 16.0,
+      y = y - 6.0,
+      w = chip_width("+ NEW PLAYLIST"),
+      h = 42.0,
+      what = "target new",
+      n = 0,
+    } to making
+    set y = y + 46.0
+    if more_.manual {
+      switch_row("Skip known signals", "Leaves out songs that are in your library already", more_.skip_known, y, w, l)
+      add Zone { x = 0.0, y = y, w = w, h = 56.0, what = "skip", n = 0 } to making
+      set y = y + 58.0
+    }
+    switch_row("Play on arrival", "Adds the new tracks to what's playing", more_.play, y, w, l)
+    add Zone { x = 0.0, y = y, w = w, h = 56.0, what = "play new", n = 0 } to making
+    set y = y + 74.0
+    // Go.
+    if link_in(address) != "" {
+      glass(16.0, y, room, 56.0, 14.0, l.one, 18.0, void())
+      cut(16.0, y, room, 56.0, 14.0)
+      canvas.fill(canvas.linear(16.0, 0.0, w - 16.0, 0.0, [l.one, l.two]))
+      say_middle("TRANSMIT ▶", w / 2.0, y + 18.0, 15.0, 1, 4.0, void())
+      add Zone { x = 16.0, y = y, w = room, h = 56.0, what = "transmit", n = 0 } to making
+    } else {
+      glass(16.0, y, room, 56.0, 14.0, faint(low(), 0.4), 0.0, faint(panel(), 0.6))
+      say_middle("TRANSMIT ▶", w / 2.0, y + 18.0, 15.0, 1, 4.0, low())
+    }
+    set y = y + 66.0
+    say_fit("Only beam down what you have the rights to.", 16.0, y, 11.0, 2, 0.3, room, low())
+    set y = y + 36.0
+    // What is on its way.
+    set jobs_at = y + (scrolls["uplink"] else 0.0) - top
+    if length(jobs) == 0 {
+      empty_page("⇣", "NO TRANSMISSIONS YET", "Paste a link above, or share one to Stellar Disc S from any app.", w / 2.0, y, l.one)
+      set y = y + 170.0
+    } else {
+      label("TRANSMISSIONS", y)
+      resting = false
+      for j in jobs {
+        if not active(j.state) {
+          set resting = true
+        }
+      }
+      if resting {
+        cw = wide("CLEAR DONE", 11.0, 1, 2.0)
+        say("CLEAR DONE", w - 16.0 - cw, y, 11.0, 1, 2.0, l.one)
+        add Zone {
+          x = w - 28.0 - cw,
+          y = y - 14.0,
+          w = cw + 28.0,
+          h = 42.0,
+          what = "clear jobs",
+          n = 0,
+        } to making
+      }
+      set y = y + 26.0
+      for i in 0 to length(jobs) - 1 {
+        n = length(jobs) - 1 - i
+        j = jobs[n]
+        lines = rows_of(j.words, 13.0, 2, room - 24.0, 4)
+        more_lines = [] of text
+        if j.detail != "" and opened == j.wish.id {
+          set more_lines = wrap(j.detail, 11.0, 0, room - 24.0)
+        }
+        tall = 58.0 + to_real(length(lines)) * 18.0
+        if active(j.state) {
+          set tall = tall + 12.0
+        }
+        if j.detail != "" {
+          set tall = tall + 22.0 + to_real(length(more_lines)) * 15.0
+        }
+        if y < bottom and y + tall > top {
+          draw_job(j, lines, more_lines, 16.0, y, room, tall, l)
+          if active(j.state) {
+            icon("close", w - 50.0, y + 14.0, 20.0, low())
+            add Zone { x = w - 66.0, y = y, w = 50.0, h = 50.0, what = "stop job", n = n } to making
+          } else if j.detail != "" {
+            add Zone { x = 16.0, y = y, w = room, h = tall, what = "job more", n = n } to making
+          }
+        }
+        set y = y + tall + 10.0
+      }
+      set y = y + 8.0
+    }
+    // The engine.
+    label("ENGINE", y)
+    set y = y + 22.0
+    account = "SIGN IN TO YOUTUBE"
+    if signed_in {
+      set account = "✓ SIGNED IN · SIGN OUT"
+    }
+    for z in chip_zones([account], "sign in", [0], 16.0, y, room) {
+      add z to making
+    }
+    set y = y + chips_at([account], -1, 16.0, y, room, l)
+    for z in chip_zones(["UPDATE yt-dlp"], "update engine", [0], 16.0, y, room) {
+      add z to making
+    }
+    set y = y + chips_at(["UPDATE yt-dlp"], -1, 16.0, y, room, l)
+    for row in rows_of("Signing in helps when YouTube says no. Only its cookies are kept, locked on your phone, never your password.", 11.0, 2, room - 20.0, 4) {
+      say(row, 16.0, y, 11.0, 2, 0.2, low())
+      set y = y + 16.0
+    }
+    set limits["uplink"] = max(0.0, y + (scrolls["uplink"] else 0.0) + 20.0 - bottom)
+    set scrolls["uplink"] = min(scrolls["uplink"] else 0.0, limits["uplink"])
+    canvas.everywhere()
+    icon("arrow_back", 16.0, 20.0, 24.0, high())
+    neon("UPLINK", 52.0, 8.0, 22.0, w, l.one)
+    state = "yt-dlp {version}"
+    if engine == "unpacking" {
+      set state = "warming up the engine…"
+    } else if engine == "missing" {
+      set state = "the engine isn't here"
+    } else if version == "" {
+      set state = "yt-dlp is booting…"
+    }
+    say(state, 52.0, 38.0, 11.0, 0, 1.0, low())
+    send self.cover_edges(top, bottom, h)
+    send self.add_zones([Zone {
+        x = 0.0,
+        y = 4.0,
+        w = 52.0,
+        h = 56.0,
+        what = "leave uplink",
+        n = 0,
+      }])
+    send self.front(w, h)
+  }
+
   // ---- sheets ----
 
   on draw_sheet(w: real, h: real) {
@@ -2980,10 +4090,12 @@ body Disc {
       }
       set tall = min(tall, need)
     } else if sheet == "settings" {
-      set tall = 372.0
+      set tall = 460.0
       if length(hidden_folders) > 0 {
-        set tall = 416.0
+        set tall = 504.0
       }
+    } else if sheet == "match" {
+      set tall = min(h - 60.0, 620.0)
     } else if sheet == "sleep" {
       set tall = 206.0
       if w < 440.0 {
@@ -3003,6 +4115,8 @@ body Disc {
       send self.draw_queue(left, y, wide_, h)
     } else if sheet == "song" or sheet == "many" or sheet == "hidden" {
       send self.draw_menu(left, y, wide_, h)
+    } else if sheet == "match" {
+      send self.draw_match(left, y, wide_, h)
     } else {
       send self.draw_options(left, y, wide_)
     }
@@ -3197,6 +4311,88 @@ body Disc {
     }
   }
 
+  // Finding lyrics by hand: fix the words, and pick the right ones.
+  on draw_match(left: real, y: real, w: real, h: real) {
+    neon("MANUAL MATCH", left + 20.0, y + 26.0, 18.0, w, l.one)
+    say_fit("Fix the words if they're off, then pick the right one.", left + 20.0, y + 54.0, 12.0, 2, 0.3, w - 40.0, low())
+    fields = [want_title, want_artist]
+    hints = ["Song title", "Artist (optional)"]
+    kinds = ["title", "artist"]
+    for i in 0 to 1 {
+      fy = y + 80.0 + to_real(i) * 50.0
+      color = faint(l.one, 0.5)
+      if typing == kinds[i] {
+        set color = l.one
+      }
+      glass(left + 20.0, fy, w - 40.0, 42.0, 8.0, color, 0.0, void())
+      t = fields[i]
+      while wide(t, 14.0, 0, 0.0) > w - 74.0 and length(t) > 1 {
+        set t = part(t, 1, length(t))
+      }
+      if fields[i] == "" {
+        say(hints[i], left + 34.0, fy + 11.0, 14.0, 0, 0.0, low())
+      }
+      say(t, left + 32.0, fy + 11.0, 14.0, 0, 0.0, high())
+      if typing == kinds[i] and time * 1.6 - to_real(floor(time * 1.6)) < 0.6 {
+        canvas.box(left + 33.0 + wide(t, 14.0, 0, 0.0), fy + 11.0, 2.0, 20.0, l.one)
+      }
+      add Zone { x = left + 20.0, y = fy, w = w - 40.0, h = 46.0, what = "type", n = i } to making
+    }
+    words = "SEARCH"
+    if hunting {
+      set words = "SEARCHING…"
+    }
+    chip(words, left + 20.0, y + 182.0, hunting, l.one)
+    if not hunting {
+      add Zone {
+        x = left + 20.0,
+        y = y + 176.0,
+        w = chip_width(words),
+        h = 42.0,
+        what = "hunt",
+        n = 0,
+      } to making
+    }
+    top = y + 224.0
+    if not hunting and length(hits) == 0 {
+      say_fit("Nothing found. Try fewer words, or just the title.", left + 20.0, top + 8.0, 13.0, 2, 0.3, w - 40.0, low())
+    }
+    mine = 0.0
+    if at >= 0 and at < length(queue) {
+      set mine = songs[queue[at]].seconds
+    }
+    canvas.only(left, top, w, max(0.0, h - top))
+    ry = top - (scrolls["sheet"] else 0.0)
+    for i in 0 to length(hits) - 1 {
+      if ry + 58.0 > top and ry < h {
+        hit = hits[i]
+        say_fit(hit.title, left + 20.0, ry + 8.0, 15.0, 3, 0.3, w - 130.0, high())
+        say_fit("{hit.artist} · {hit.source}", left + 20.0, ry + 31.0, 12.0, 2, 0.3, w - 130.0, low())
+        kind = "PLAIN"
+        color = low()
+        if hit.timed {
+          set kind = "SYNCED"
+          set color = l.one
+        }
+        say(kind, left + w - 20.0 - wide(kind, 11.0, 1, 1.0), ry + 11.0, 11.0, 1, 1.0, color)
+        if hit.seconds > 0 {
+          // Its length in the color of a match, if it's the same as ours.
+          set color = low()
+          if abs(to_real(hit.seconds) - mine) <= 3.0 {
+            set color = l.ink
+          }
+          t = clock_text(to_real(hit.seconds))
+          say(t, left + w - 20.0 - wide(t, 12.0, 0, 0.0), ry + 32.0, 12.0, 0, 0.0, color)
+        }
+        up = max(0.0, top - ry)
+        add Zone { x = left, y = ry + up, w = w, h = 58.0 - up, what = "hit", n = i } to making
+      }
+      set ry = ry + 58.0
+    }
+    canvas.everywhere()
+    set limits["sheet"] = max(0.0, ry + (scrolls["sheet"] else 0.0) + 20.0 - h)
+  }
+
   // A question on top of everything else.
   on draw_question(w: real, h: real) {
     set making = [] of Zone
@@ -3353,6 +4549,28 @@ body Disc {
     }
     say_fit(note, left + 20.0, cy + 46.0, 12.0, 2, 0.4, w - 40.0, low())
     if sheet == "settings" {
+      say("EXTRAS", left + 20.0, cy + 50.0, 14.0, 1, 3.0, l.one)
+      set cy = cy + 38.0
+      chip("REAL SOUND BARS", left + 20.0, cy + 44.0, more_.bars, l.one)
+      add Zone {
+        x = left + 20.0,
+        y = cy + 40.0,
+        w = chip_width("REAL SOUND BARS"),
+        h = 38.0,
+        what = "bars",
+        n = 0,
+      } to making
+      two = left + 28.0 + chip_width("REAL SOUND BARS")
+      chip("AUTO LYRICS", two, cy + 44.0, more_.lyrics, l.one)
+      add Zone {
+        x = two,
+        y = cy + 40.0,
+        w = chip_width("AUTO LYRICS"),
+        h = 38.0,
+        what = "auto lyrics",
+        n = 0,
+      } to making
+      set cy = cy + 44.0
       if length(hidden_folders) > 0 {
         t = "HIDDEN FOLDERS: {length(hidden_folders)}"
         chip(t, left + 20.0, cy + 44.0, false, l.one)
@@ -3369,6 +4587,34 @@ body Disc {
       say("STELLAR DISC S {trim(files.packed("version.txt") else "")}", left + 20.0, cy + 52.0, 11.0, 0, 2.0, low())
       say_fit("Made in Perigree. Stellar Disc goes on as it is.", left + 20.0, cy + 72.0, 12.0, 2, 0.4, w - 40.0, low())
     }
+  }
+}
+
+// What closes the sheet that it's in.
+fn own_acts() -> list of text {
+  return ["take out", "put in", "menu hide", "many play", "many mix", "many queue", "many heart"]
+}
+
+fn file_of(s: Song) -> text {
+  bits = split(replace(music.file(s.id), "\\", "/"), "/")
+  return bits[length(bits) - 1]
+}
+
+// Where the lyrics of a song are kept.
+fn lyrics_file(key: text) -> text {
+  if is_whole(key) {
+    return "lyrics/{key}.lrc"
+  }
+  return "lyrics/{part(vault.hash(key), 0, 20)}.lrc"
+}
+
+fn quest_for(s: Song) -> Quest {
+  return Quest {
+    key = s.key,
+    title = s.title,
+    artist = s.artist,
+    album = s.album,
+    seconds = round(s.seconds),
   }
 }
 
@@ -3400,14 +4646,20 @@ fn select_name(on_: truth) -> text {
   return "SELECT"
 }
 
-fn self_page(open: truth, page: text, tab: whole, in_group: truth) -> text {
+fn self_page(open: truth, singing: truth, uplinking: truth, shown_page: text, tab: whole, in_group: truth) -> text {
+  if open and singing {
+    return "words"
+  }
   if open {
     return "none"
+  }
+  if uplinking {
+    return "uplink"
   }
   if in_group {
     return "group"
   }
-  if page == "home" {
+  if shown_page == "home" {
     return "home"
   }
   return ["songs", "albums", "artists", "folders", "smart"][tab]
@@ -3524,6 +4776,116 @@ fn draw_mix(g: Group, art: whole, x: real, y: real, n: whole, l: Look) {
   say("{tracks(length(g.songs))}", x + 10.0, y + 127.0, 10.0, 0, 0.0, tint)
 }
 
+// Chips in as many rows as they need. Gives how high they are together.
+fn chips_at(names: list of text, lit: whole, x: real, y: real, room: real, l: Look) -> real {
+  zones = chip_zones(names, "", [] of whole, x, y, room)
+  for i in 0 to length(names) - 1 {
+    chip(names[i], zones[i].x, zones[i].y + 6.0, i == lit, l.one)
+  }
+  return to_real(chip_rows(names, room)) * 38.0
+}
+
+fn chip_rows(names: list of text, room: real) -> whole {
+  zones = chip_zones(names, "", [] of whole, 0.0, 0.0, room)
+  return 1 + round((zones[length(zones) - 1].y - zones[0].y) / 38.0)
+}
+
+fn chip_zones(names: list of text, what: text, numbers: list of whole, x: real, y: real, room: real) -> list of Zone {
+  zones = [] of Zone
+  cx = x
+  cy = y
+  for i in 0 to length(names) - 1 {
+    wide_ = chip_width(names[i])
+    if cx > x and cx + wide_ > x + room {
+      set cx = x
+      set cy = cy + 38.0
+    }
+    add Zone { x = cx, y = cy - 6.0, w = wide_, h = 42.0, what = what, n = numbers[i] else i } to zones
+    set cx = cx + wide_ + 8.0
+  }
+  return zones
+}
+
+fn label(words: text, y: real) {
+  say(words, 16.0, y, 11.0, 1, 2.0, low())
+}
+
+// Something that is on or off.
+fn switch_row(title: text, note: text, on_: truth, y: real, w: real, l: Look) {
+  say_fit(title, 16.0, y + 8.0, 15.0, 3, 0.3, w - 100.0, high())
+  say_fit(note, 16.0, y + 31.0, 12.0, 2, 0.3, w - 100.0, low())
+  if on_ {
+    canvas.round_box(w - 64.0, y + 15.0, 48.0, 26.0, 13.0, l.one)
+    canvas.circle(w - 29.0, y + 28.0, 9.0, void())
+  } else {
+    canvas.round_box(w - 64.0, y + 15.0, 48.0, 26.0, 13.0, faint(low(), 0.5))
+    canvas.round_box(w - 62.5, y + 16.5, 45.0, 23.0, 11.5, panel())
+    canvas.circle(w - 51.0, y + 28.0, 7.0, low())
+  }
+}
+
+// One transmission: what it is, how far it is, and what happened.
+fn draw_job(j: Job, lines: list of text, more_lines: list of text, x: real, y: real, w: real, tall: real, l: Look) {
+  color = l.ink
+  state = "IN ORBIT · QUEUED"
+  if j.state == "failed" {
+    set color = red()
+    set state = "SIGNAL LOST"
+  } else if j.state == "done" {
+    set color = l.one
+    set state = "DOCKED ✓"
+  } else if j.state == "stopped" {
+    set color = low()
+    set state = "ABORTED"
+  } else if j.state == "locking" {
+    set state = "LOCKING ON"
+  } else if j.state == "receiving" {
+    set state = "RECEIVING {round(j.done * 100.0)}%"
+  } else if j.state == "working" {
+    set state = "PROCESSING"
+  }
+  if j.items > 1 and (j.state == "receiving" or j.state == "working") {
+    set state = "{split(state, " ")[0]} {j.item}/{j.items}"
+  }
+  glass(x, y, w, tall, 14.0, faint(color, 0.6), 0.0, faint(panel(), 0.85))
+  title = j.title
+  if title == "" {
+    set title = j.wish.address
+  }
+  say_fit(title, x + 12.0, y + 11.0, 14.0, 3, 0.3, w - 70.0, high())
+  name = upper(j.wish.format)
+  if name == "BEST" {
+    set name = "ORIGINAL"
+  }
+  say_fit("{name} · {state}", x + 12.0, y + 32.0, 11.0, 0, 1.0, w - 24.0, color)
+  cy = y + 52.0
+  if active(j.state) {
+    done = j.done
+    if j.items > 1 {
+      set done = (to_real(max(0, j.item - 1)) + j.done) / to_real(j.items)
+    }
+    canvas.box(x + 12.0, cy + 2.0, w - 24.0, 3.0, faint(l.one, 0.15))
+    canvas.box(x + 12.0, cy + 2.0, (w - 24.0) * max(0.0, min(1.0, done)), 3.0, l.one)
+    set cy = cy + 12.0
+  }
+  for row in lines {
+    say(row, x + 12.0, cy, 13.0, 2, 0.2, low())
+    set cy = cy + 18.0
+  }
+  if j.detail != "" {
+    words = "+ DETAILS"
+    if length(more_lines) > 0 {
+      set words = "– DETAILS"
+    }
+    say(words, x + 12.0, cy + 3.0, 11.0, 0, 1.0, low())
+    set cy = cy + 22.0
+    for row in more_lines {
+      say(row, x + 12.0, cy, 11.0, 0, 0.0, low())
+      set cy = cy + 15.0
+    }
+  }
+}
+
 // A small tab next to a title. Gives how wide it is.
 fn small_tab(words: text, x: real, y: real, l: Look) -> real {
   w = wide(words, 10.0, 1, 1.0) + 17.0
@@ -3629,6 +4991,38 @@ mission {
   link phone.hidden -> disc.hidden
   link phone.shown -> disc.shown_again
   link phone.back -> disc.back
+  link phone.asked -> disc.shared
+  link phone.picked -> disc.file_picked
+  link page.arrived -> disc.page_came
+  // Uplink does its work on its own, and tells what it brought.
+  uplink = launch Uplink
+  link disc.order -> uplink.take
+  link disc.stop_job -> uplink.cancel
+  link disc.clear_jobs -> uplink.clear
+  link disc.power -> uplink.power
+  link disc.update -> uplink.update
+  link disc.is_known -> uplink.is_known
+  link disc.still_here -> uplink.still_here
+  link uplink.jobs_are -> disc.jobs_are
+  link uplink.engine_is -> disc.engine_is
+  link uplink.met -> disc.met
+  link uplink.arrived -> disc.arrived
+  link uplink.say_ -> disc.tell
+  link portal.heard -> uplink.heard
+  link portal.noted -> uplink.noted
+  link portal.ended -> uplink.ended
+  link clock.rang -> uplink.rang
+  link web.answered -> uplink.answered
+  link web.failed -> uplink.failed
+  finder = launch Finder
+  link disc.find_words -> finder.find_words
+  link disc.search_words -> finder.search
+  link finder.found -> disc.lyrics_found
+  link finder.nothing -> disc.no_lyrics_found
+  link finder.results -> disc.hits_are
+  link web.answered -> finder.answered
+  link web.failed -> finder.failed
   canvas.window(412.0, 880.0)
   send disc.begin()
+  send uplink.begin()
 }

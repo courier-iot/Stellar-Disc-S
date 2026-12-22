@@ -4,9 +4,14 @@
 [Perigree](https://github.com/courier-iot/Perigree). It's an app of its own and installs next to the
 original. When it can do everything the original can, the S goes away.
 
-**What it does now (v0.2.0)**
+**What it does now (v0.3.0)**
 
 - Front page with regular picks from your listening, lists that make themselves, and pinned songs
+- Uplink: paste or share a link from YouTube, SoundCloud, Bandcamp and 1,000+ other sites, and the song lands in
+  your library, with its cover, and in a playlist if you like. It knows playlists, leaves out what you already have,
+  and goes on where it stopped when the app was closed
+- Lyrics that go along with the song: found online, searched by hand, pasted or from an `.lrc` file
+- Bars and a disc that move with the real sound, if you turn that on
 - Your own playlists: make, rename, pin and delete them, or save any album, artist, folder or mix as one
 - Mixes that make themselves from what you play, finish, skip and forget
 - Pick several songs at once to play, queue, favourite or put in a playlist
@@ -21,9 +26,9 @@ original. When it can do everything the original can, the S goes away.
 
 **What it doesn't do yet**
 
+- Videos, subtitles, live feeds and extra yt-dlp options in Uplink; lyrics that are inside music files
 - Mixes by genre, sharing a playlist, and deleting several songs at once
-- Radio, Uplink and Swap
-- Lyrics, videos, and bars that show the real sound
+- Radio and Swap
 - The widget, the equalizer, other backdrops, the Ink theme, changing song info, backups and statistics
 
 ## Build it
@@ -33,6 +38,8 @@ key as the secrets `SIGNING_KEYSTORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING
 `SIGNING_KEY_PASSWORD`, the same as Stellar Disc. *Apply signing key* in Stellar AutoHub fills them in.
 
 Every build also makes versions for Windows and Linux. They're under *Artifacts* of the run, not in the release.
+
+On computers, Uplink uses the yt-dlp and FFmpeg that are installed there.
 
 On your own computer:
 
@@ -49,7 +56,10 @@ perigree run app/main.peri --with pack --name "Stellar Disc S"
 | `app/look.peri` | colors, letters, panels and planets |
 | `app/space.peri` | the stars and the neon sun |
 | `app/tunes.peri` | the library, its groups and your taste |
+| `app/lyrics.peri` | finding lyrics and reading the times in them |
+| `app/uplink.peri` | getting songs from links with yt-dlp, behind a wall |
 | `app/icons.peri` | the icons as curves |
+| `tools/uplink_tools.sh` | gets Python, FFmpeg and yt-dlp for the phone app |
 | `pack/` | fonts, and the licenses of what others made |
 
 ## License

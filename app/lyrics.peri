@@ -1,0 +1,370 @@
+// Lyrics: finding them online, keeping them, and reading the times in them. lrclib.net is a free
+// and open collection, and lyrics.ovh is asked when it has nothing. Only when someone wants that.
+use "look.peri"
+dock canvas, files, web
+
+shape Verse {
+  // When it's sung, in seconds.
+  at: real
+  words: text
+}
+
+shape Lyrics {
+  verses: list of Verse
+  plain: text
+  source: text
+}
+
+// One result of a search by hand.
+shape Hit {
+  title: text
+  artist: text
+  seconds: whole
+  timed: truth
+  words: text
+  source: text
+}
+
+shape Kept {
+  source: text
+  words: text
+}
+
+// What to look for.
+shape Quest {
+  key: text
+  title: text
+  artist: text
+  album: text
+  seconds: whole
+}
+
+fn no_lyrics() -> Lyrics {
+  return Lyrics { verses = [] of Verse, plain = "", source = "" }
+}
+
+body Finder {
+  // The steps of a search are "get", "search" and "ovh"; an answer has the number of its search.
+  quest = Quest { key = "", title = "", artist = "", album = "", seconds = 0 }
+  count = 0
+  // A search by hand.
+  hunt = 0
+  hunted = Quest { key = "", title = "", artist = "", album = "", seconds = 0 }
+  hits = [] of Hit
+  emits found(key: text, source: text, words: text)
+  emits nothing(key: text)
+  emits results(hits: list of Hit)
+
+  on find_words(what: Quest) {
+    set quest = what
+    set count = count + 1
+    title = web_words(no_brackets(what.title))
+    address = "https://lrclib.net/api/get?track_name={title}&artist_name={web_words(artist_of(what))}"
+    if what.album != "Unknown album" {
+      set address = "{address}&album_name={web_words(what.album)}"
+    }
+    if what.seconds > 0 {
+      set address = "{address}&duration={what.seconds}"
+    }
+    fetch_words("get {count}", address)
+  }
+
+  on search(what: Quest) {
+    set hunted = what
+    set hunt = hunt + 1
+    set hits = [] of Hit
+    if artist_of(what) == "" {
+      fetch_words("loose {hunt}", "https://lrclib.net/api/search?q={web_words(trim(what.title))}")
+    } else {
+      fetch_words("pair {hunt}", "https://lrclib.net/api/search?track_name={web_words(trim(what.title))}&artist_name={web_words(what.artist)}")
+    }
+  }
+
+  on answered(name: text, answer: text) {
+    if name == "get {count}" {
+      data = read_json(answer) else {
+        send self.failed(name, "")
+        return
+      }
+      words = best_words(data)
+      if words == "" {
+        send self.failed(name, "")
+      } else {
+        emit found(quest.key, "lrclib.net", words)
+      }
+    } else if name == "search {count}" {
+      // The first one with times, or else the first one with words.
+      best = ""
+      for data in list_in(answer) {
+        words = best_words(data)
+        if best == "" or words != "" and (json_text(data, "syncedLyrics") else "") != "" {
+          set best = words
+        }
+        if (json_text(data, "syncedLyrics") else "") != "" {
+          stop
+        }
+      }
+      if best != "" {
+        emit found(quest.key, "lrclib.net", best)
+        return
+      }
+      send self.failed(name, "")
+    } else if name == "ovh {count}" {
+      words = ovh_words(answer)
+      if words == "" {
+        emit nothing(quest.key)
+      } else {
+        emit found(quest.key, "lyrics.ovh", words)
+      }
+    } else if name == "pair {hunt}" or name == "loose {hunt}" {
+      timed = [] of Hit
+      untimed = [] of Hit
+      for data in list_in(answer) {
+        words = best_words(data)
+        if words != "" and length(timed) + length(untimed) < 25 {
+          hit = Hit {
+            title = json_text(data, "trackName") else "",
+            artist = json_text(data, "artistName") else "",
+            seconds = round(json_number(data, "duration") else 0.0),
+            timed = (json_text(data, "syncedLyrics") else "") != "",
+            words = words,
+            source = "lrclib.net",
+          }
+          if hit.timed {
+            add hit to timed
+          } else {
+            add hit to untimed
+          }
+        }
+      }
+      if length(timed) + length(untimed) == 0 {
+        send self.failed(name, "")
+        return
+      }
+      for hit in untimed {
+        add hit to timed
+      }
+      set hits = timed
+      emit results(hits)
+    } else if name == "hand {hunt}" {
+      words = ovh_words(answer)
+      if words != "" {
+        add Hit {
+          title = hunted.title,
+          artist = hunted.artist,
+          seconds = 0,
+          timed = false,
+          words = words,
+          source = "lyrics.ovh",
+        } to hits
+      }
+      emit results(hits)
+    }
+  }
+
+  // Nothing there: try the next place.
+  on failed(name: text, why: text) {
+    if name == "get {count}" {
+      address = "https://lrclib.net/api/search?track_name={web_words(no_brackets(quest.title))}"
+      if artist_of(quest) != "" {
+        set address = "{address}&artist_name={web_words(artist_of(quest))}"
+      }
+      fetch_words("search {count}", address)
+    } else if name == "search {count}" {
+      if artist_of(quest) == "" or no_brackets(quest.title) == "" {
+        emit nothing(quest.key)
+      } else {
+        fetch_words("ovh {count}", ovh_address(quest))
+      }
+    } else if name == "ovh {count}" {
+      emit nothing(quest.key)
+    } else if name == "pair {hunt}" {
+      fetch_words("loose {hunt}", "https://lrclib.net/api/search?q={web_words("{hunted.artist} {trim(hunted.title)}")}")
+    } else if name == "loose {hunt}" {
+      if artist_of(hunted) == "" {
+        emit results(hits)
+      } else {
+        fetch_words("hand {hunt}", ovh_address(hunted))
+      }
+    } else if name == "hand {hunt}" {
+      emit results(hits)
+    }
+  }
+}
+
+// These sites want to know who asks.
+fn fetch_words(name: text, address: text) {
+  web.ask(name, "GET", address, ["User-Agent" to "Stellar Disc S (https://github.com/courier-iot/Stellar-Disc-Player)"], "")
+}
+
+fn artist_of(what: Quest) -> text {
+  if lower(what.artist) == "unknown artist" {
+    return ""
+  }
+  return trim(what.artist)
+}
+
+fn ovh_address(what: Quest) -> text {
+  return "https://api.lyrics.ovh/v1/{web_words(artist_of(what))}/{web_words(no_brackets(what.title))}"
+}
+
+fn ovh_words(answer: text) -> text {
+  data = read_json(answer) else {
+    return ""
+  }
+  return trim(replace(json_text(data, "lyrics") else "", "\r\n", "\n"))
+}
+
+fn list_in(answer: text) -> list of Json {
+  // It's a list with no name, so give it one.
+  data = read_json("\{\"all\":{answer}\}") else {
+    return [] of Json
+  }
+  return json_list(data, "all") else [] of Json
+}
+
+// With times if there are some.
+fn best_words(data: Json) -> text {
+  timed = trim(json_text(data, "syncedLyrics") else "")
+  if timed != "" {
+    return timed
+  }
+  return trim(json_text(data, "plainLyrics") else "")
+}
+
+// "Song (Live) [2020]" without what is in brackets.
+fn no_brackets(words: text) -> text {
+  result = ""
+  deep = 0
+  for l in letters(words) {
+    if l == "(" or l == "[" {
+      set deep = deep + 1
+    } else if l == ")" or l == "]" {
+      set deep = max(0, deep - 1)
+    } else if deep == 0 {
+      set result = "{result}{l}"
+    }
+  }
+  return trim(replace(result, "  ", " "))
+}
+
+// A text as it has to be in an address.
+fn web_words(words: text) -> text {
+  signs = letters("0123456789ABCDEF")
+  result = [] of text
+  for l in letters(words) {
+    c = code(l)
+    if c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 48 and c <= 57 or c == 45 or c == 46 or c == 95 or c == 126 {
+      add l to result
+    } else {
+      bytes = [c]
+      if c >= 65536 {
+        set bytes = [240 + c / 262144, 128 + c / 4096 mod 64, 128 + c / 64 mod 64, 128 + c mod 64]
+      } else if c >= 2048 {
+        set bytes = [224 + c / 4096, 128 + c / 64 mod 64, 128 + c mod 64]
+      } else if c >= 128 {
+        set bytes = [192 + c / 64, 128 + c mod 64]
+      }
+      for b in bytes {
+        add "%{signs[b / 16]}{signs[b mod 16]}" to result
+      }
+    }
+  }
+  return join(result, "")
+}
+
+// Lyrics as they're written in .lrc files, with times like [01:23.45], or just words.
+fn read_lyrics(words: text, source: text) -> Lyrics {
+  times = [] of whole
+  lines = [] of text
+  plain = [] of text
+  for raw in split(replace(words, "\r", ""), "\n") {
+    rest = trim(raw)
+    here = [] of whole
+    looking = true
+    while looking and starts(rest, "[") {
+      end = find(rest, "]")
+      when_ = -1
+      if end > 0 {
+        set when_ = stamp_of(part(rest, 1, end - 1))
+      }
+      if when_ >= 0 {
+        add when_ to here
+        set rest = trim(part(rest, end + 1, length(rest)))
+      } else {
+        set looking = false
+      }
+    }
+    for t in here {
+      add t to times
+      add rest to lines
+    }
+    if length(here) == 0 and not (starts(rest, "[") and ends(rest, "]") and find(rest, ":") > 0) {
+      add trim(raw) to plain
+    }
+  }
+  if length(times) == 0 {
+    return Lyrics { verses = [] of Verse, plain = trim(join(plain, "\n")), source = source }
+  }
+  // In order of time; lines of the same time stay as they were.
+  marks = [] of whole
+  for i in 0 to length(times) - 1 {
+    add times[i] * 100000 + i to marks
+  }
+  verses = [] of Verse
+  for m in sort(marks) {
+    add Verse { at = to_real(m / 100000) / 1000.0, words = lines[m mod 100000] } to verses
+  }
+  return Lyrics { verses = verses, plain = "", source = source }
+}
+
+// "01:23.45" in thousandths of a second, or -1 if it isn't a time.
+fn stamp_of(words: text) -> whole {
+  gap = find(words, ":")
+  if gap < 1 or gap > 3 {
+    return -1
+  }
+  rest = replace(part(words, gap + 1, length(words)), ":", ".")
+  bits = split(rest, ".")
+  minutes = part(words, 0, gap)
+  if length(bits) > 2 or not is_whole(minutes) or not is_whole(bits[0]) or length(bits[0]) != 2 {
+    return -1
+  }
+  small_ = 0
+  if length(bits) == 2 {
+    if not is_whole(bits[1]) {
+      return -1
+    }
+    set small_ = to_whole(part("{bits[1]}000", 0, 3)) else 0
+  }
+  return (to_whole(minutes) else 0) * 60000 + (to_whole(bits[0]) else 0) * 1000 + small_
+}
+
+// Split a line into rows that fit, also where there are no spaces between words, as in Japanese.
+fn wrap(words: text, size: real, style: whole, room: real) -> list of text {
+  rows = [] of text
+  row = ""
+  for word in split(words, " ") {
+    longer = word
+    if row != "" {
+      set longer = "{row} {word}"
+    }
+    if wide(longer, size, style, 0.0) <= room {
+      set row = longer
+    } else {
+      if row != "" {
+        add row to rows
+      }
+      set row = ""
+      for l in letters(word) {
+        if row != "" and wide("{row}{l}", size, style, 0.0) > room {
+          add row to rows
+          set row = ""
+        }
+        set row = "{row}{l}"
+      }
+    }
+  }
+  add row to rows
+  return rows
+}

@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.3.0
+
+### Added
+- Uplink: songs from links, one at a time or whole playlists, with Autopilot or every dial. Share a link to the app
+  from anywhere, choose a playlist for it, and play it on arrival
+- Uplink leaves out songs that are in your library already, also when they came from somewhere else
+- YouTube sign-in for when it's needed, and updating yt-dlp from inside the app
+- Lyrics: they go along with the song, and touching a line jumps there. Find them online, search by hand, paste them
+  or take them from a file. Swipe up on the disc to open them
+- Real sound bars and automatic lyrics, in the settings. Both are off at first
+
+### Removed
+- Nothing
+
+### Changed
+- The app is larger, because Python, FFmpeg and yt-dlp are in it now
+
 ## v0.2.0
 
 ### Added

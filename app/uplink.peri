@@ -1,0 +1,798 @@
+// Uplink: gets songs from links with yt-dlp, which runs behind a wall of its own (a portal).
+// The body here does the work and keeps the list of transmissions; main.peri draws it and
+// puts what arrives into the library.
+dock canvas, clock, files, music, phone, portal, vault, web
+
+shape Order {
+  id: text
+  address: text
+  // "mp3", "m4a", "opus" or "best", and how many kilobits a second, or 0.
+  format: text
+  kbps: whole
+  whole_list: truth
+  // The playlist it goes into, or "".
+  target: text
+  play: truth
+  // Leave out what is in the library already.
+  skip_known: truth
+}
+
+shape Job {
+  wish: Order
+  // "queued", "locking", "receiving", "working", "done", "failed" or "stopped".
+  state: text
+  done: real
+  item: whole
+  items: whole
+  title: text
+  words: text
+  // What yt-dlp said, for those who want to know.
+  detail: text
+}
+
+// What a transmission brought: names of files that are in the Music folder now, and the keys of
+// songs that were there before.
+shape Cargo {
+  files: list of text
+  known: list of text
+  target: text
+  play: truth
+}
+
+// Where a file came from, so that it isn't sent again.
+shape Origin {
+  file: text
+  key: text
+  address: text
+}
+
+body Uplink {
+  jobs = [] of Job
+  // "off", "unpacking", "ready" or "missing".
+  engine = "off"
+  step = 0
+  program = ""
+  version = ""
+  // The one that runs, or -1.
+  now = -1
+  cargo = [] of text
+  known = [] of text
+  // For each song that is coming the one in the library that is the same, or "", by its key at
+  // the site; and how many files wait to be put away.
+  twins = table of text to text
+  docking = 0
+  skipped = 0
+  problem = ""
+  origins = [] of Origin
+  told = 0
+  asked_ = ""
+  emits jobs_are(all: list of Job)
+  emits engine_is(state: text, version: text)
+  emits met(site_key: text, title: text, artist: text, seconds: whole)
+  emits arrived(what: Cargo)
+  emits say_(words: text)
+
+  on begin() {
+    set origins = read list of Origin from files.read("origins.json") else [] of Origin
+    left = 0
+    for w in (read list of Order from files.read("uplink.json") else [] of Order) {
+      send self.take(w)
+      set left = left + 1
+    }
+    if left > 0 {
+      emit say_("Resuming {left} from last time")
+    }
+  }
+
+  // ---- the engine ----
+
+  // Get Python, FFmpeg and yt-dlp ready. The first time they're unpacked, one after the other,
+  // so that pictures come in between.
+  on power() {
+    if engine == "ready" or engine == "unpacking" {
+      return
+    }
+    set engine = "unpacking"
+    set step = 0
+    emit engine_is(engine, version)
+    clock.ring("engine", 0.3)
+  }
+
+  on rang(name: text) {
+    if name != "engine" or engine != "unpacking" {
+      return
+    }
+    // Which parts belong to this version of the app, if it brought any: a line for Python and
+    // FFmpeg, and one for yt-dlp.
+    stamp = trim(files.packed("engine.txt") else "")
+    if stamp == "" {
+      if portal.tool("yt-dlp") == "" {
+        set engine = "missing"
+        emit engine_is(engine, version)
+        send self.next_one()
+      } else {
+        set program = "yt-dlp"
+        send self.ready()
+      }
+      return
+    }
+    files.make_folder("engine") else { }
+    if (files.read("engine/ready") else "") == stamp {
+      send self.ready()
+      return
+    }
+    fine = true
+    names = ["python", "ffmpeg"]
+    if step == 0 {
+      // yt-dlp changes with every version of the app, the large parts hardly ever.
+      if split(files.read("engine/ready") else "", "\n")[0] == split(stamp, "\n")[0] {
+        set step = 4
+      }
+      files.remove("engine/ready") else { }
+      set fine = (files.unpack("yt-dlp", "engine/yt-dlp") else 0) > 0
+    } else if step == 1 or step == 3 {
+      set fine = (files.unpack("{names[step / 2]}.zip", "engine/part.zip") else 0) > 0
+    } else if step == 2 or step == 4 {
+      set fine = (files.unzip("engine/part.zip", "engine/{names[step / 2 - 1]}") else 0) > 0
+      files.remove("engine/part.zip") else { }
+    } else {
+      files.save("engine/ready", stamp) else { }
+    }
+    if not fine {
+      set engine = "missing"
+      emit engine_is(engine, version)
+      send self.next_one()
+      return
+    }
+    set step = step + 1
+    clock.ring("engine", 0.05)
+  }
+
+  on ready() {
+    if program == "" {
+      set program = "python"
+    }
+    set engine = "ready"
+    emit engine_is(engine, version)
+    // Which yt-dlp is it?
+    set version = ""
+    send self.start_tool("version", ["--version"])
+    send self.next_one()
+  }
+
+  // Start yt-dlp with these values.
+  on start_tool(name: text, values: list of text) {
+    all = [] of text
+    if program == "python" {
+      root = files.full("engine/python/usr")
+      portal.setting(name, "PYTHONHOME", root)
+      portal.setting(name, "SSL_CERT_FILE", "{root}/etc/tls/cert.pem")
+      portal.setting(name, "LD_LIBRARY_PATH", "{root}/lib:{files.full("engine/ffmpeg/usr/lib")}")
+      add files.full("engine/yt-dlp") to all
+    }
+    for v in values {
+      add v to all
+    }
+    portal.internet(name, true)
+    portal.open(name, program, all)
+  }
+
+  // Get the newest yt-dlp from its own page. Sites change often, so that helps with most trouble.
+  on update() {
+    if program != "python" {
+      emit say_("Update yt-dlp the way you installed it")
+    } else if now >= 0 {
+      emit say_("Wait until the transmissions are done")
+    } else {
+      emit say_("Getting the newest yt-dlp…")
+      files.remove("engine/new") else { }
+      web.save("yt-dlp", "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp", "engine/new")
+    }
+  }
+
+  on answered(name: text, answer: text) {
+    if name == "yt-dlp" {
+      if now >= 0 {
+        files.remove("engine/new") else { }
+        emit say_("Wait until the transmissions are done")
+        return
+      }
+      files.move("engine/new", "engine/yt-dlp") else {
+        emit say_("The update didn't work")
+        return
+      }
+      set asked_ = version
+      send self.start_tool("version", ["--version"])
+    }
+  }
+
+  on failed(name: text, why: text) {
+    if name == "yt-dlp" {
+      emit say_("The update didn't work. Check your internet.")
+    }
+  }
+
+  // ---- transmissions ----
+
+  on tell() {
+    emit jobs_are(jobs)
+  }
+
+  // Keep what isn't done yet for the next start.
+  on save() {
+    left = [] of Order
+    for j in jobs {
+      if active(j.state) {
+        add j.wish to left
+      }
+    }
+    if length(left) == 0 {
+      files.remove("uplink.json") else { }
+    } else {
+      files.save("uplink.json", to_json(left)) else { }
+    }
+    emit jobs_are(jobs)
+  }
+
+  on take(wish: Order) {
+    add Job {
+      wish = wish,
+      state = "queued",
+      done = 0.0,
+      item = 1,
+      items = 1,
+      title = "",
+      words = "Waiting in the queue…",
+      detail = "",
+    } to jobs
+    send self.save()
+    if engine == "ready" {
+      send self.next_one()
+    } else {
+      send self.power()
+    }
+  }
+
+  on clear() {
+    left = [] of Job
+    place = -1
+    for i in 0 to length(jobs) - 1 {
+      if active(jobs[i].state) {
+        if i == now {
+          set place = length(left)
+        }
+        add jobs[i] to left
+      }
+    }
+    set jobs = left
+    set now = place
+    emit jobs_are(jobs)
+  }
+
+  on cancel(id: text) {
+    for i in 0 to length(jobs) - 1 {
+      if jobs[i].wish.id == id and active(jobs[i].state) {
+        set jobs[i].state = "stopped"
+        set jobs[i].words = "Cancelled"
+        if i == now {
+          portal.close("uplink")
+          send self.tidy()
+          // What came before that stays.
+          if length(cargo) > 0 {
+            emit arrived(Cargo { files = cargo, known = known, target = jobs[i].wish.target, play = false })
+          }
+          set now = -1
+        }
+      }
+    }
+    send self.save()
+    send self.next_one()
+  }
+
+  on next_one() {
+    if now >= 0 {
+      return
+    }
+    next = -1
+    for i in 0 to length(jobs) - 1 {
+      if next < 0 and jobs[i].state == "queued" {
+        set next = i
+      }
+    }
+    if next < 0 {
+      phone.rest()
+      return
+    }
+    if engine == "missing" {
+      for i in 0 to length(jobs) - 1 {
+        if jobs[i].state == "queued" {
+          set jobs[i].state = "failed"
+          set jobs[i].words = engine_trouble()
+        }
+      }
+      send self.save()
+      return
+    }
+    if engine != "ready" {
+      return
+    }
+    set now = next
+    set cargo = [] of text
+    set known = [] of text
+    set twins = table of text to text
+    set docking = 0
+    set skipped = 0
+    set problem = ""
+    set jobs[now].state = "locking"
+    set jobs[now].words = "Opening channel…"
+    emit jobs_are(jobs)
+    phone.work("Uplink is receiving")
+    files.make_folder("portals") else { }
+    files.make_folder("portals/uplink") else { }
+    send self.tidy()
+    w = jobs[now].wish
+    values = values_for(w)
+    if program == "python" {
+      add "--ffmpeg-location" to values
+      add portal.tool("ffmpeg") to values
+      if portal.tool("qjs") != "" {
+        add "--js-runtimes" to values
+        add "quickjs:{portal.tool("qjs")}" to values
+      }
+    }
+    if w.skip_known {
+      // Only files that are still there count, so that a deleted song can come again.
+      lines = [] of text
+      for o in origins {
+        add o.key to lines
+      }
+      files.save("portals/uplink/archive.txt", "{join(lines, "\n")}\n") else { }
+      add "--download-archive" to values
+      add "archive.txt" to values
+    }
+    cookies = vault.kept("youtube")
+    if cookies != "" {
+      // yt-dlp can only read them from a file, so there is one for as long as it runs.
+      files.save("portals/uplink/cookies.txt", cookie_file(cookies)) else { }
+      add "--cookies" to values
+      add "cookies.txt" to values
+    }
+    add "--" to values
+    add w.address to values
+    send self.start_tool("uplink", values)
+  }
+
+  // Which files are still in the library; the others are forgotten.
+  on still_here(names: table of text to truth) {
+    left = [] of Origin
+    for o in origins {
+      if has(names, o.file) {
+        add o to left
+      }
+    }
+    if length(left) != length(origins) {
+      set origins = left
+      files.save("origins.json", to_json(origins)) else { }
+    }
+  }
+
+  // The library has this one already, as the song with this key, or not if that is empty.
+  on is_known(site_key: text, key: text) {
+    if now < 0 {
+      return
+    }
+    set twins[site_key] = key
+    if key != "" and not jobs[now].wish.whole_list {
+      // It was the only one, so there's no need to go on.
+      portal.close("uplink")
+      add key to known
+      send self.landed(0)
+    }
+  }
+
+  on heard(name: text, line: text) {
+    if name == "version" {
+      if starts(line, "20") {
+        set version = trim(line)
+        if asked_ != "" {
+          if asked_ == version {
+            emit say_("yt-dlp {version} is the newest")
+          } else {
+            emit say_("Updated yt-dlp to {version}")
+          }
+          set asked_ = ""
+        }
+        emit engine_is(engine, version)
+      }
+      return
+    }
+    if name != "uplink" or now < 0 {
+      return
+    }
+    if starts(line, ">>song\t") {
+      bits = split(line, "\t")
+      if length(bits) >= 5 {
+        set jobs[now].title = bits[2]
+        set jobs[now].state = "receiving"
+        set jobs[now].done = 0.0
+        set jobs[now].words = bits[3]
+        emit jobs_are(jobs)
+        if jobs[now].wish.skip_known {
+          emit met(bits[1], bits[2], bits[3], to_whole(to_real(bits[4]) else 0.0))
+        }
+      }
+    } else if starts(line, ">>file\t") {
+      bits = split(line, "\t")
+      if length(bits) >= 4 {
+        set docking = docking + 1
+        send self.dock_file(jobs[now].wish.id, bits[1], bits[2], bits[3])
+      }
+    } else if starts(line, "[download] Downloading item ") {
+      bits = split(line, " ")
+      if length(bits) >= 6 {
+        set jobs[now].item = to_whole(bits[3]) else 1
+        set jobs[now].items = to_whole(bits[5]) else 1
+        set jobs[now].done = 0.0
+        emit jobs_are(jobs)
+      }
+    } else if starts(line, "[download] ") and find(line, "%") > 0 {
+      part_ = trim(part(line, 10, find(line, "%") - 10))
+      set jobs[now].done = min(1.0, (to_real(part_) else 0.0) / 100.0)
+      // The list goes along often enough without every step.
+      if clock.now() - told > 80 {
+        set told = clock.now()
+        emit jobs_are(jobs)
+      }
+    } else if has(line, "has already been recorded in the archive") {
+      set skipped = skipped + 1
+    } else if starts(line, "[ExtractAudio]") {
+      set jobs[now].state = "working"
+      emit jobs_are(jobs)
+    }
+  }
+
+  on noted(name: text, line: text) {
+    if name == "uplink" and starts(line, "ERROR:") {
+      set problem = trim(part(line, 6, length(line)))
+    }
+  }
+
+  // A file is done: put it into the Music folder, unless the song was there before.
+  on dock_file(id: text, site: text, address: text, path: text) {
+    if now < 0 or id != jobs[now].wish.id {
+      return
+    }
+    if jobs[now].wish.skip_known and not has(twins, site) {
+      // The library's answer is on its way.
+      send self.dock_file(id, site, address, path)
+      return
+    }
+    set docking = docking - 1
+    bits = split(replace(path, "\\", "/"), "/")
+    file = bits[length(bits) - 1]
+    here = "portals/uplink/done/{file}"
+    gap = find(site, " ")
+    key = site
+    if gap > 0 {
+      set key = "{lower(part(site, 0, gap))}{part(site, gap, length(site))}"
+    }
+    if (twins[site] else "") != "" {
+      add twins[site] to known
+      files.remove(here) else { }
+      return
+    }
+    if music.keep(here, file) {
+      add file to cargo
+      add Origin { file = file, key = key, address = address } to origins
+      files.save("origins.json", to_json(origins)) else { }
+    } else {
+      set problem = "The file couldn't be saved in your Music folder."
+    }
+    files.remove(here) else { }
+  }
+
+  on ended(name: text, result: whole, why: text) {
+    if name == "version" {
+      if version == "" and result != 0 {
+        set engine = "missing"
+        emit engine_is(engine, version)
+      }
+      return
+    }
+    if name == "uplink" and now >= 0 {
+      if docking > 0 {
+        send self.ended(name, result, why)
+        return
+      }
+      if problem == "" and result != 0 {
+        set problem = why
+      }
+      send self.landed(result)
+    }
+  }
+
+  on landed(result: whole) {
+    if now < 0 {
+      return
+    }
+    w = jobs[now].wish
+    there = skipped + length(known)
+    set jobs[now].done = 1.0
+    set jobs[now].detail = ""
+    if length(cargo) == 0 and there == 0 {
+      set jobs[now].state = "failed"
+      if problem == "" {
+        set problem = "Nothing was downloaded."
+      }
+      set jobs[now].words = plain_trouble(problem)
+      if jobs[now].words != problem {
+        set jobs[now].detail = problem
+      }
+    } else {
+      set jobs[now].state = "done"
+      set jobs[now].item = jobs[now].items
+      if length(cargo) == 0 {
+        set jobs[now].words = "Already in your library"
+        if there > 1 {
+          set jobs[now].words = "All {there} were in your library already"
+        }
+      } else {
+        set jobs[now].words = "Saved {length(cargo)} to Music/Stellar Disc S"
+        if there > 0 {
+          set jobs[now].words = "{jobs[now].words} · {there} you already had"
+        }
+      }
+      if problem != "" {
+        set jobs[now].words = "{jobs[now].words} · some didn't work"
+        set jobs[now].detail = problem
+      }
+    }
+    emit arrived(Cargo { files = cargo, known = known, target = w.target, play = w.play })
+    set now = -1
+    send self.tidy()
+    send self.save()
+    send self.next_one()
+  }
+
+  // Nothing stays behind the wall, least of all the sign-in.
+  on tidy() {
+    files.remove("portals/uplink/cookies.txt") else { }
+    for file in (files.list("portals/uplink/done") else [] of text) {
+      files.remove("portals/uplink/done/{file}") else { }
+    }
+  }
+}
+
+fn active(state: text) -> truth {
+  return state == "queued" or state == "locking" or state == "receiving" or state == "working"
+}
+
+fn engine_trouble() -> text {
+  if trim(files.packed("engine.txt") else "") == "" {
+    return "yt-dlp isn't on this computer. Install yt-dlp and FFmpeg, then open Uplink again."
+  }
+  return "The engine couldn't start. Is there enough free space on your phone?"
+}
+
+fn values_for(w: Order) -> list of text {
+  values = [
+    "--no-quiet",
+    "--progress",
+    "--newline",
+    "--no-simulate",
+    "--no-mtime",
+    "--print",
+    "before_dl:>>song\t%(extractor_key)s %(id)s\t%(track,title)s\t%(artist,creator,uploader,channel|)s\t%(duration|0)s",
+    "--print",
+    "after_move:>>file\t%(extractor_key)s %(id)s\t%(webpage_url|)s\t%(filepath)s",
+    "-f",
+    "ba/b",
+    "-x",
+    "--audio-format",
+    w.format,
+    "--embed-metadata",
+    "-o",
+    "done/%(title).100B.%(ext)s",
+  ]
+  if w.kbps > 0 {
+    add "--audio-quality" to values
+    add "{w.kbps}K" to values
+  }
+  if w.format == "mp3" or w.format == "m4a" {
+    add "--embed-thumbnail" to values
+    add "--convert-thumbnails" to values
+    add "jpg" to values
+  }
+  if w.whole_list {
+    add "--yes-playlist" to values
+    add "--ignore-errors" to values
+  } else {
+    add "--no-playlist" to values
+  }
+  return values
+}
+
+// What a browser says, in the form that yt-dlp reads.
+fn cookie_file(cookies: text) -> text {
+  all = ["# Netscape HTTP Cookie File"]
+  // Some time in the year 2100.
+  later = 4102444800
+  for one in split(cookies, ";") {
+    at = find(one, "=")
+    if at > 0 {
+      name = trim(part(one, 0, at))
+      value = trim(part(one, at + 1, length(one)))
+      add ".youtube.com\tTRUE\t/\tTRUE\t{later}\t{name}\t{value}" to all
+    }
+  }
+  return "{join(all, "\n")}\n"
+}
+
+// The first link in a text, or "".
+fn link_in(words: text) -> text {
+  for word in split(replace(replace(words, "\n", " "), "\r", " "), " ") {
+    clean = trim(word)
+    if starts(lower(clean), "https://") or starts(lower(clean), "http://") {
+      return clean
+    }
+  }
+  return ""
+}
+
+// What a link leads to: "list", "one", "one in a list", or "" if that can't be seen.
+fn link_kind(address: text) -> text {
+  low_ = lower(trim(address))
+  if not starts(low_, "http") {
+    return ""
+  }
+  rest = part(low_, find(low_, "://") + 3, length(low_))
+  after = ""
+  mark = find(rest, "?")
+  if mark >= 0 {
+    set after = "&{part(rest, mark + 1, length(rest))}"
+    set rest = part(rest, 0, mark)
+  }
+  bits = [] of text
+  for b in split(rest, "/") {
+    if b != "" {
+      add b to bits
+    }
+  }
+  if length(bits) == 0 {
+    return ""
+  }
+  host = bits[0]
+  first = bits[1] else ""
+  second = bits[2] else ""
+  listed = has(after, "&list=")
+  if ends(host, "youtube.com") or host == "youtu.be" {
+    if first == "playlist" or first == "browse" {
+      return "list"
+    }
+    if first == "watch" or first == "shorts" or first == "live" or host == "youtu.be" {
+      if listed {
+        return "one in a list"
+      }
+      return "one"
+    }
+    if starts(first, "@") or first == "channel" or first == "c" or first == "user" {
+      return "list"
+    }
+    return ""
+  }
+  if ends(host, "soundcloud.com") {
+    if second == "sets" or length(bits) == 2 or has(["tracks", "albums", "popular-tracks", "reposts", "likes"], second) {
+      return "list"
+    }
+    if length(bits) == 3 {
+      return "one"
+    }
+    return ""
+  }
+  if ends(host, "bandcamp.com") {
+    if first == "track" {
+      return "one"
+    }
+    if first == "album" or first == "" or first == "music" {
+      return "list"
+    }
+    return ""
+  }
+  if listed or has(rest, "/playlist") or has(rest, "/album") {
+    return "list"
+  }
+  return ""
+}
+
+// What went wrong, as something people can act on.
+fn plain_trouble(raw: text) -> text {
+  t = replace(lower(raw), "’", "'")
+  rules = [
+    "sign in to confirm|not a bot|use --cookies=The site thinks we're a bot. Sign in to YouTube below, then try again.",
+    "age-restrict|confirm your age|inappropriate for some users=Age-restricted. Sign in to YouTube below to unlock it.",
+    "private video|video is private|playlist does not exist|is private=That one's private. Only its owner can reach it.",
+    "members-only|members only|join this channel|premium|subscriber=Members-only content. It needs an account that has access.",
+    "not available in your country|geo restrict|geo-restrict|blocked it in your country|not made this video available=Blocked in your region. The site won't send it here.",
+    "video unavailable|has been removed|no longer available|terminated|404=Signal lost: it's been removed or is unavailable.",
+    "is live|live event|premieres in|will begin in=It's live or hasn't started yet. Try again once it's finished.",
+    "unsupported url|no suitable extractor|is not a valid url=Unknown frequency: that site or link type isn't supported.",
+    "requested format is not available|no video formats found|no formats found=That quality isn't on offer. Try another one.",
+    "http error 429|too many requests|rate limit|rate-limit=The site is rate-limiting us. Wait a few minutes and try again.",
+    "http error 403|forbidden=The site refused the request. Update yt-dlp below, or sign in, and try again.",
+    "no space left|enospc|disk full|not enough space=Your phone's storage is full. Free up some space and try again.",
+    "unable to download webpage|failed to resolve|name or service not known|network is unreachable|timed out|connection reset|connection refused|no address associated=No connection. Check your internet and try again.",
+    "ffmpeg|postprocess|conversion failed=Downloaded, but converting it failed. Try a different quality.",
+    "js runtime|js-runtime|javascript runtime|nsig|signature extraction|n challenge=YouTube changed its locks. Update yt-dlp below, then try again.",
+  ]
+  for rule in rules {
+    at = find(rule, "=")
+    for piece in split(part(rule, 0, at), "|") {
+      if has(t, piece) {
+        return part(rule, at + 1, length(rule))
+      }
+    }
+  }
+  return raw
+}
+
+// ---- the same song? ----
+
+// "Song Name (Official Video) [HD] feat. X" becomes "song name".
+fn bare(words: text) -> text {
+  result = ""
+  deep = 0
+  gap = false
+  for l in letters(lower(words)) {
+    if l == "(" or l == "[" or l == "\{" {
+      set deep = deep + 1
+      set gap = true
+    } else if l == ")" or l == "]" or l == "\}" {
+      set deep = max(0, deep - 1)
+    } else if deep == 0 {
+      if name_letter(code(l)) {
+        if gap and result != "" {
+          set result = "{result} "
+        }
+        set gap = false
+        set result = "{result}{l}"
+      } else if l != "'" {
+        set gap = true
+      }
+    }
+  }
+  for mark in [" feat ", " ft ", " featuring "] {
+    at = find(result, mark)
+    if at > 0 {
+      set result = part(result, 0, at)
+    }
+  }
+  return result
+}
+
+// Letters and numbers of any language, but no signs and no emoji.
+fn name_letter(c: whole) -> truth {
+  if c < 192 {
+    return c >= 97 and c <= 122 or c >= 48 and c <= 57
+  }
+  return not (c >= 8192 and c <= 12351 or c >= 65024 and c <= 65039 or c >= 65281 and c <= 65312 or c >= 126976 and c < 131072)
+}
+
+// Whether two songs of about the same length are the same one.
+fn same_song(title: text, artist: text, title2: text, artist2: text) -> truth {
+  t = bare(title)
+  u = bare(title2)
+  if t == "" or u == "" {
+    return false
+  }
+  a = ""
+  b = ""
+  if artist != "Unknown artist" {
+    set a = bare(replace(artist, " - Topic", ""))
+  }
+  if artist2 != "Unknown artist" {
+    set b = bare(replace(artist2, " - Topic", ""))
+  }
+  one = trim("{a} {t}")
+  two = trim("{b} {u}")
+  return t == u and (a == "" or b == "" or a == b) or one == u or two == t or one == two
+}

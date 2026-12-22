@@ -43,6 +43,11 @@ jobs:
         with:
           name: StellarDiscS-computers
           path: out
+      # Python, FFmpeg and yt-dlp for phones, from their own pages.
+      - name: Get the engine of Uplink
+        run: |
+          bash tools/uplink_tools.sh up
+          cp -r pack/. up/files/
       - name: Get the signing key
         env:
           KEY: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
@@ -63,7 +68,7 @@ jobs:
             alias=(--alias "$KEY_ALIAS")
           fi
           version=$(tr -d '[:space:]' < version.txt)
-          bin/perigree build --for android app/main.peri --with pack --name "Stellar Disc S" \
+          bin/perigree build --for android app/main.peri --with up/files --tools up/tools --answers share --name "Stellar Disc S" \
             --id com.stellapp.disc.s --version "$version" --icon icon.png \
             --key "$RUNNER_TEMP/release.jks" "${alias[@]}" -o "StellarDiscS-v$version.apk"
           rm "$RUNNER_TEMP/release.jks"
