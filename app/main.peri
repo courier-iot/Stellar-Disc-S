@@ -111,6 +111,7 @@ body Disc {
   heard = 0
   // Something was heard since the picks were made, and whether the app is out of sight.
   stale = false
+  unsaved = false
   away = false
   open = false
   rise = 0.0
@@ -473,7 +474,7 @@ body Disc {
       music.seek(from)
     }
     send self.buttons()
-    send self.save_queue()
+    send self.save_soon()
   }
 
   // The notification's own buttons.
@@ -757,7 +758,16 @@ body Disc {
     set stale = true
   }
 
+  // Saving takes a moment too, so after a new song it waits until nothing moves.
+  on save_soon() {
+    set unsaved = true
+    if away {
+      send self.save_queue()
+    }
+  }
+
   on save_queue() {
+    set unsaved = false
     if not loaded {
       return
     }
@@ -1339,6 +1349,9 @@ body Disc {
     }
     seconds = min(0.1, spare)
     set spare = 0.0
+    if unsaved and not busy {
+      send self.save_queue()
+    }
     if stale and not busy and rise == 0.0 {
       send self.tidy()
     }

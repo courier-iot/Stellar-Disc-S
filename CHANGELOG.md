@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.1.2
+
+### Added
+- Nothing
+
+### Removed
+- Nothing
+
+### Changed
+- Changing songs no longer freezes the picture: the next song gets ready in the background
+- The queue is saved when nothing moves
+- Needs Perigree v0.27.0
+
 ## v0.1.1
 
 ### Added

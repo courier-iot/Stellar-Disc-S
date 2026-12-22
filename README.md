@@ -4,7 +4,7 @@
 [Perigree](https://github.com/courier-iot/Perigree). It's an app of its own and installs next to the
 original. When it can do everything the original can, the S goes away.
 
-**What it does now (v0.1.1)**
+**What it does now (v0.1.2)**
 
 - Front page with regular picks from your listening, lists that make themselves, and pinned songs
 - Library with songs, albums, artists, folders and lists, a search, three orders and letters to jump to
