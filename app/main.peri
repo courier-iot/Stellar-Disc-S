@@ -7,14 +7,18 @@
 // tunes.peri   the library, its groups and your taste
 // lyrics.peri  finding lyrics and reading them
 // uplink.peri  getting songs from links
+// radio.peri   stations, and where to find them
+// swap.peri    playlists from one device to another
 // icons.peri   Google's Material icons as curves
 use "look.peri"
 use "space.peri"
 use "tunes.peri"
 use "lyrics.peri"
 use "uplink.peri"
+use "radio.peri"
+use "swap.peri"
 use "icons.peri"
-dock canvas, clock, dice, files, fx, music, page, phone, portal, vault, web
+dock camera, canvas, clock, codes, dice, files, fx, music, near, page, phone, portal, vault, web
 
 // A part of the screen that can be touched. 'what' says what it does, and 'n' with what.
 shape Zone {
@@ -67,6 +71,18 @@ shape More {
 shape Sung {
   y: real
   rows: list of text
+}
+
+// A song that comes with Swap: "new", "maybe" for one that seems to be here, or "have".
+shape Item {
+  track: Track
+  match: text
+  key: text
+  picked: truth
+  // "", "coming", "here", "failed" or "sent on", which is for links.
+  state: text
+  done: real
+  file: text
 }
 
 fn read_list(name: text) -> list of text {
@@ -190,7 +206,8 @@ body Disc {
   // Which field is typed in: "address", "title", "artist" or "".
   typing = ""
   // Uplink.
-  uplinking = false
+  // Which of the tools is open: "uplink", "radio", "swap" or "".
+  tool = ""
   address = ""
   whole_list = false
   target = ""
@@ -202,6 +219,52 @@ body Disc {
   signed_in = false
   // How far down the list of transmissions begins.
   jobs_at = 0.0
+  // What is typed in the fields that have no place of their own, by their name.
+  typed_in = table of text to text
+  // Radio. While it's on, the song in the queue waits.
+  on_radio = false
+  air = no_station()
+  air_title = ""
+  air_state = ""
+  air_list = [] of Station
+  // The picture of the station that's on, once it is there.
+  air_art = 0
+  dial = 0
+  band = Band { words = "", tag = "", country = "", source = "" }
+  country_name = ""
+  in_reach = [] of Station
+  finding = false
+  reached = true
+  looked = false
+  loved_stations = [] of Station
+  my_stations = [] of Station
+  last_stations = [] of Station
+  bad_stations = table of text to whole
+  station_held = no_station()
+  // Logos on small layers, by the station's id; 0 for those without one.
+  logos = table of text to whole
+  logos_coming = table of text to text
+  trouble_ = ""
+  // Swap: "", "share", "links", "scan", "join", "review", "moving", "done" or "trouble".
+  swapping = ""
+  swap_words = ""
+  swap_code = ""
+  swap_at = ""
+  // What the others see as our name.
+  callsign = ""
+  swap_guests = 0
+  swap_sent = 0
+  swap_asking = [] of Asking
+  swap_list = Group { key = "", title = "", note = "", songs = [] of whole }
+  swap_near = true
+  swap_keep = true
+  swap_target = ""
+  items = [] of Item
+  rooms = [] of Invite
+  room_ = Invite { code = "", address = "", name = "" }
+  origins = [] of Origin
+  qr = 0
+  qr_for = ""
   landing = [] of Cargo
   tries = 0
   emits order(what: Order)
@@ -213,6 +276,16 @@ body Disc {
   emits still_here(names: table of text to truth)
   emits find_words(what: Quest)
   emits search_words(what: Quest)
+  emits look_for(what: Band)
+  emits played_station(what: Station)
+  emits add_station(name: text, address: text, play: truth)
+  emits share(what: Offer, songs: list of whole)
+  emits allow(id: text, yes: truth)
+  emits join(what: Invite)
+  emits fetch_songs(which: list of whole)
+  emits quit_swap()
+  emits remember(file: text, address: text)
+  emits tell_origins()
   // Moving things.
   time = 0.0
   spare = 0.0
@@ -275,6 +348,15 @@ body Disc {
     set more_ = read More from files.read("more.json") else more_
     if more_.bars {
       fx.listen(true)
+    }
+    set loved_stations = read list of Station from files.read("radio_loved.json") else [] of Station
+    set my_stations = read list of Station from files.read("radio_mine.json") else [] of Station
+    set last_stations = read list of Station from files.read("radio_last.json") else [] of Station
+    set bad_stations = read table of text to whole from files.read("radio_bad.json") else table of text to whole
+    saved_country = split(trim(files.read("country.txt") else ""), "|")
+    if length(saved_country) == 2 {
+      set band.country = saved_country[0]
+      set country_name = saved_country[1]
     }
     for k in (read list of Known from files.read("taste.json") else [] of Known) {
       if length(k.taste.hours) == 4 and length(k.taste.when) == length(k.taste.worth) {
@@ -407,25 +489,35 @@ body Disc {
 
   // Someone shared a link with us.
   on shared(what: text, about: table of text to text) {
-    found = link_in(about["text"] else "")
-    if found == "" {
+    words = about["text"] else ""
+    if is_links(words) or starts(trim(words), "SDS1|") {
+      send self.open_swap()
+      send self.swap_heard(words)
+      return
+    }
+    link_ = link_in(words)
+    if link_ == "" {
       set news = "There's no link in that"
       set news_left = 2.0
     } else {
       send self.open_uplink()
-      send self.set_address(found)
+      send self.set_address(link_)
     }
   }
 
-  on open_uplink() {
-    set uplinking = true
+  on open_tool(what: text) {
+    set tool = what
     set open = false
     set sheet = ""
     set searching = false
     set selecting = false
     set typing = ""
     phone.keyboard(false)
-    set scrolls["uplink"] = 0.0
+    set scrolls[what] = 0.0
+  }
+
+  on open_uplink() {
+    send self.open_tool("uplink")
     set signed_in = vault.kept("youtube") != ""
     emit power()
   }
@@ -523,18 +615,28 @@ body Disc {
     all = landing
     set landing = [] of Cargo
     for c in all {
-      found = [] of whole
+      arrived_ = [] of whole
       names = [] of text
-      for f in c.files {
-        if has(places, f) {
-          add places[f] to found
-          add songs[places[f]].key to names
+      order_ = c.order
+      if length(order_) == 0 {
+        for f in c.files {
+          add "+{f}" to order_
+        }
+        for k in c.known {
+          add "={k}" to order_
         }
       }
-      for k in c.known {
-        if has(index, k) {
-          add index[k] to found
-          add k to names
+      for o in order_ {
+        what = part(o, 1, length(o))
+        n = -1
+        if starts(o, "+") {
+          set n = places[what] else -1
+        } else {
+          set n = index[what] else -1
+        }
+        if n >= 0 {
+          add n to arrived_
+          add songs[n].key to names
         }
       }
       if length(c.files) > 0 {
@@ -546,11 +648,11 @@ body Disc {
           send self.put_in(i, names)
         }
       }
-      if c.play and length(found) > 0 {
+      if c.play and length(arrived_) > 0 {
         if length(queue) == 0 {
-          send self.play_list(found, false)
+          send self.play_list(arrived_, false)
         } else {
-          for n in found {
+          for n in arrived_ {
             add n to queue
           }
           send self.save_queue()
@@ -572,6 +674,782 @@ body Disc {
       set news_left = 3.0
       page.close()
       page.forget()
+    }
+  }
+
+  // ---- radio ----
+
+  on open_radio() {
+    send self.open_tool("radio")
+    if not looked {
+      send self.look()
+    }
+  }
+
+  on look() {
+    set looked = true
+    set finding = true
+    set band.words = typed_in["station"] else ""
+    set scrolls["radio"] = 0.0
+    emit look_for(band)
+  }
+
+  on stations_are(all: list of Station, busy: truth, there: truth) {
+    // Those that keep failing stay out, unless someone likes them.
+    good = [] of Station
+    for s in all {
+      if (bad_stations[s.id] else 0) < 3 or loved(loved_stations, s.id) {
+        add s to good
+      }
+    }
+    set in_reach = good
+    set finding = busy
+    set reached = there
+  }
+
+  // Tune in. The queue keeps its place for later.
+  on tune(s: Station, list_: list of Station) {
+    set air_list = list_
+    send self.note_heard(false)
+    send self.tune_now(s)
+  }
+
+  on tune_now(s: Station) {
+    if not waiting and at >= 0 and at < length(queue) {
+      set begin_at = music.position()
+      set waiting = true
+    }
+    set on_radio = true
+    set singing = false
+    set clear = false
+    set air = s
+    set air_title = ""
+    set air_state = "tuning"
+    if air_art != 0 {
+      canvas.forget(air_art)
+      set air_art = 0
+    }
+    set record_for = ""
+    fx.speed(1.0)
+    music.background(true)
+    music.radio(s.address)
+    music.label(s.name, "Radio")
+    send self.buttons()
+    fresh_ = [s]
+    for other in last_stations {
+      if other.id != s.id and length(fresh_) < 20 {
+        add other to fresh_
+      }
+    }
+    set last_stations = fresh_
+    keep("radio_last.json", to_json(last_stations))
+    emit played_station(s)
+    send self.want_logo(s)
+    send self.show_logo()
+    send self.save_queue()
+  }
+
+  on other_station(step: whole) {
+    place = -1
+    for i in 0 to length(air_list) - 1 {
+      if air_list[i].id == air.id {
+        set place = i
+      }
+    }
+    if length(air_list) > 1 {
+      send self.tune_now(air_list[(place + step + length(air_list)) mod length(air_list)])
+    }
+  }
+
+  on tuned(worked: truth, why: text) {
+    if not on_radio {
+      return
+    }
+    if worked {
+      set air_state = "on"
+      if has(bad_stations, air.id) {
+        remove bad_stations[air.id]
+        keep("radio_bad.json", to_json(bad_stations))
+      }
+    } else {
+      set air_state = "off"
+      set bad_stations[air.id] = (bad_stations[air.id] else 0) + 1
+      keep("radio_bad.json", to_json(bad_stations))
+      set news = "{air.name} can't be reached"
+      set news_left = 3.0
+    }
+  }
+
+  on on_air_now(what: text) {
+    if on_radio {
+      set air_title = trim(what)
+      if air_title != "" {
+        music.label(air_title, air.name)
+      }
+    }
+  }
+
+  on love_station(s: Station) {
+    fresh_ = [] of Station
+    if not loved(loved_stations, s.id) {
+      add s to fresh_
+    }
+    for other in loved_stations {
+      if other.id != s.id {
+        add other to fresh_
+      }
+    }
+    set loved_stations = fresh_
+    keep("radio_loved.json", to_json(loved_stations))
+    if on_radio {
+      send self.buttons()
+    }
+  }
+
+  on station_added(s: Station, play: truth) {
+    fresh_ = [s]
+    for other in my_stations {
+      if same_place(other.address) != same_place(s.address) {
+        add other to fresh_
+      }
+    }
+    set my_stations = fresh_
+    keep("radio_mine.json", to_json(my_stations))
+    set dial = 2
+    set scrolls["radio"] = 0.0
+    set sheet = ""
+    set typing = ""
+    set trouble_ = ""
+    phone.keyboard(false)
+    if play {
+      send self.tune(s, my_stations)
+    }
+  }
+
+  on station_trouble(words: text) {
+    set trouble_ = words
+  }
+
+  // Logos come from the stations' own sites, a few at a time, and are kept.
+  on want_logo(s: Station) {
+    if has(logos, s.id) or has(logos_coming, s.id) or not starts(s.logo, "https://") or length(logos_coming) > 3 {
+      return
+    }
+    path = logo_file(s.id)
+    if files.exists(path) {
+      send self.make_logo(s.id)
+    } else {
+      files.make_folder("radio") else { }
+      files.make_folder("radio/logos") else { }
+      set logos_coming[s.id] = path
+      web.save("logo {s.id}", s.logo, path)
+    }
+  }
+
+  on logo_came(name: text, answer: text) {
+    if starts(name, "logo ") {
+      id = part(name, 5, length(name))
+      if has(logos_coming, id) {
+        remove logos_coming[id]
+      }
+      send self.make_logo(id)
+    }
+  }
+
+  on no_logo(name: text, why: text) {
+    if starts(name, "logo ") {
+      id = part(name, 5, length(name))
+      if has(logos_coming, id) {
+        remove logos_coming[id]
+      }
+      set logos[id] = 0
+    }
+  }
+
+  on make_logo(id: text) {
+    path = logo_file(id)
+    set logos[id] = 0
+    if files.size(path) < 1 or files.size(path) > 2000000 {
+      return
+    }
+    // Too many would take memory, so begin again then.
+    if length(logos) > 150 {
+      for k in keys(logos) {
+        if logos[k] != 0 {
+          canvas.forget(logos[k])
+        }
+      }
+      set logos = table of text to whole
+    }
+    picture = canvas.open(path) else 0
+    if picture == 0 {
+      return
+    }
+    layer = canvas.layer(48.0, 48.0)
+    canvas.draw_on(layer)
+    canvas.box(0.0, 0.0, 48.0, 48.0, canvas.color(255, 255, 255))
+    square(picture, 0.0, 0.0, 48.0, 1, l)
+    canvas.draw_on(0)
+    canvas.forget(picture)
+    set logos[id] = layer
+    send self.show_logo()
+  }
+
+  // The logo of the station that's on, in full size for the disc.
+  on show_logo() {
+    if on_radio and air_art == 0 and (logos[air.id] else 0) != 0 {
+      set air_art = canvas.open(logo_file(air.id)) else 0
+    }
+  }
+
+  // Something changed in a field, or someone pressed Enter in it.
+  on edited() {
+    if typing == "station" {
+      clock.ring("look", 0.45)
+    }
+  }
+
+  on entered() {
+    if typing == "station" {
+      set typing = ""
+      phone.keyboard(false)
+      send self.look()
+    } else if typing == "address of a station" {
+      set typing = "name of a station"
+    } else if typing == "name of a station" {
+      send self.act("add it", 1)
+    } else if typing == "swap code" {
+      send self.act("use code", 0)
+    } else {
+      set typing = ""
+      phone.keyboard(false)
+    }
+  }
+
+  on act_radio(what: text, n: whole) {
+    list_ = self_dial(dial, in_reach, loved_stations, my_stations, last_stations)
+    if what == "radio" {
+      send self.open_radio()
+    } else if what == "leave tool" {
+      send self.back()
+    } else if what == "dial" {
+      set dial = n
+      set scrolls["radio"] = 0.0
+      set typing = ""
+      phone.keyboard(false)
+    } else if what == "type station" {
+      set typing = "station"
+      phone.keyboard(true)
+    } else if what == "clear station" {
+      set typed_in["station"] = ""
+      send self.look()
+    } else if what == "source" {
+      set band.source = ["", "Radio Browser", "SomaFM", "Icecast"][n]
+      send self.look()
+    } else if what == "genre" {
+      if band.tag == genres()[n] {
+        set band.tag = ""
+      } else {
+        set band.tag = genres()[n]
+      }
+      send self.look()
+    } else if what == "country" {
+      set scrolls["sheet"] = 0.0
+      set sheet = "country"
+    } else if what == "choose country" {
+      if n < 0 {
+        set band.country = ""
+        set country_name = ""
+      } else {
+        set band.country = part(countries()[n], 0, 2)
+        set country_name = part(countries()[n], 3, length(countries()[n]))
+        if band.source != "Radio Browser" {
+          set band.source = ""
+        }
+      }
+      files.save("country.txt", "{band.country}|{country_name}") else { }
+      set sheet = ""
+      send self.look()
+    } else if what == "station" {
+      if n < length(list_) {
+        set typing = ""
+        phone.keyboard(false)
+        if on_radio and air.id == list_[n].id and air_state != "off" {
+          send self.toggle()
+        } else {
+          send self.tune(list_[n], list_)
+        }
+      }
+    } else if what == "love station" {
+      if n < length(list_) {
+        phone.buzz(0.02)
+        send self.love_station(list_[n])
+      }
+    } else if what == "love air" {
+      phone.buzz(0.02)
+      send self.love_station(air)
+    } else if what == "air player" {
+      set open = true
+    } else if what == "find live" {
+      send self.open_uplink()
+      send self.set_address("ytsearch1:{air_title}")
+    } else if what == "add station" {
+      set typed_in["address of a station"] = ""
+      set typed_in["name of a station"] = ""
+      set trouble_ = ""
+      set sheet = "add station"
+      set typing = "address of a station"
+      phone.keyboard(true)
+    } else if what == "type add" {
+      set typing = ["address of a station", "name of a station"][n]
+      phone.keyboard(true)
+    } else if what == "add it" {
+      set trouble_ = ""
+      emit add_station(typed_in["name of a station"] else "", typed_in["address of a station"] else "", n == 1)
+    } else if what == "held love" {
+      send self.love_station(station_held)
+      set sheet = ""
+    } else if what == "held site" {
+      set sheet = ""
+      if starts(station_held.home, "https://") or starts(station_held.home, "http://") {
+        phone.open(station_held.home)
+      }
+    } else if what == "held copy" {
+      phone.copy(station_held.address)
+      set sheet = ""
+      set news = "Copied the stream's link"
+      set news_left = 2.0
+    } else if what == "held remove" {
+      left = [] of Station
+      for other in my_stations {
+        if other.id != station_held.id {
+          add other to left
+        }
+      }
+      set my_stations = left
+      keep("radio_mine.json", to_json(my_stations))
+      if loved(loved_stations, station_held.id) {
+        send self.love_station(station_held)
+      }
+      set sheet = ""
+    } else {
+      send self.act_swap(what, n)
+    }
+  }
+
+  // ---- swap ----
+
+  on origins_are(all: list of Origin) {
+    set origins = all
+  }
+
+  on open_swap() {
+    send self.open_tool("swap")
+    emit tell_origins()
+    if swapping == "" {
+      set rooms = [] of Invite
+      near.search()
+      clock.ring("rooms", 4.0)
+    }
+  }
+
+  on leave_swap() {
+    camera.close()
+    if swapping == "moving" {
+      // It goes on by itself.
+      set tool = ""
+    } else if swapping != "" {
+      emit quit_swap()
+      set swapping = ""
+      set typing = ""
+      phone.keyboard(false)
+    } else {
+      set tool = ""
+    }
+  }
+
+  on room_found(name: text, address_: text) {
+    if name == trim(files.read("callsign.txt") else "") {
+      return
+    }
+    for r in rooms {
+      if r.address == address_ {
+        return
+      }
+    }
+    add Invite { code = "", address = address_, name = name } to rooms
+  }
+
+  // Give a playlist away.
+  on share_group(g: Group) {
+    set swap_list = g
+    set swapping = "share"
+    set swap_near = true
+    set swap_code = ""
+    set swap_guests = 0
+    set swap_sent = 0
+    set swap_asking = [] of Asking
+    set scrolls["swap"] = 0.0
+    set qr_for = ""
+    if length(g.songs) > 0 {
+      send self.share_now()
+    }
+  }
+
+  on share_now() {
+    emit share(Offer { name = swap_list.title, tracks = tracks_of(songs, swap_list.songs, origins) }, ids_of(songs, swap_list.songs))
+  }
+
+  on hosting(code_: text, address_: text) {
+    set swap_code = code_
+    set swap_at = address_
+    set callsign = trim(files.read("callsign.txt") else "")
+    if swapping == "trouble" {
+      set swapping = "share"
+    }
+  }
+
+  on asked_by(all: list of Asking) {
+    if length(all) > length(swap_asking) {
+      phone.buzz(0.05)
+    }
+    set swap_asking = all
+  }
+
+  on guests_are(count: whole, sent: whole) {
+    set swap_guests = count
+    set swap_sent = sent
+  }
+
+  on swap_stopped(why: text) {
+    if swapping == "moving" {
+      set swap_words = why
+      send self.swap_done()
+    } else if swapping != "" {
+      set swapping = "trouble"
+      set swap_words = why
+    }
+  }
+
+  on may_look(yes: truth) {
+    if tool != "swap" {
+      return
+    }
+    if yes and camera.open(false) {
+      set swapping = "scan"
+    } else {
+      set news = "The camera isn't allowed. You can type the code instead."
+      set news_left = 3.0
+    }
+  }
+
+  on code_seen(words: text) {
+    if swapping == "scan" {
+      if starts(trim(words), "SDS1|") or is_links(words) or link_in(words) != "" {
+        phone.buzz(0.05)
+        camera.close()
+        send self.swap_heard(words)
+      } else {
+        set news = "That's another kind of code"
+        set news_left = 1.5
+      }
+    }
+  }
+
+  // A code or a list of links, from the camera, another app or the clipboard.
+  on swap_heard(words: text) {
+    camera.close()
+    i = read_invite(words)
+    if i.code != "" {
+      set room_ = i
+      send self.go_in()
+    } else {
+      offer_ = read_links(words)
+      if length(offer_.tracks) == 0 {
+        set swapping = ""
+        set news = "There are no links in that"
+        set news_left = 2.0
+      } else {
+        send self.review(offer_, false)
+      }
+    }
+  }
+
+  on go_in() {
+    set swapping = "join"
+    set swap_words = "Reaching {room_.name}…"
+    set typing = ""
+    phone.keyboard(false)
+    emit join(room_)
+  }
+
+  on waiting_ok() {
+    if swapping == "join" {
+      set callsign = trim(files.read("callsign.txt") else "")
+      set swap_words = "Now tap ALLOW on {room_.name}. Over there you're called {callsign}."
+    }
+  }
+
+  on offered(what: Offer) {
+    if swapping == "join" {
+      send self.review(what, true)
+    }
+  }
+
+  // Compare with the library: what is new, what may be here, and what is.
+  on review(what: Offer, close_by: truth) {
+    set swap_near = close_by
+    set swap_list = Group { key = "", title = what.name, note = "", songs = [] of whole }
+    set typed_in["swap name"] = what.name
+    set swap_keep = true
+    set scrolls["swap"] = 0.0
+    set items = compared(what.tracks, songs, origins)
+    set swapping = "review"
+  }
+
+  on swap_go() {
+    set typing = ""
+    phone.keyboard(false)
+    which = [] of whole
+    for i in 0 to length(items) - 1 {
+      if items[i].picked and items[i].match != "have" {
+        add i to which
+      }
+    }
+    set swap_target = ""
+    if swap_keep {
+      name = trim(typed_in["swap name"] else "")
+      if name == "" {
+        set name = swap_list.title
+      }
+      if name == "" {
+        set name = "Untitled orbit"
+      }
+      set swap_target = "{clock.now()}{dice.roll(100, 999)}"
+      add Playlist {
+        id = swap_target,
+        name = name,
+        created = clock.now(),
+        songs = [] of text,
+      } to lists
+      send self.save_lists()
+    }
+    set scrolls["swap"] = 0.0
+    if swap_near {
+      set swapping = "moving"
+      set swap_words = "Receiving…"
+      emit fetch_songs(which)
+    } else {
+      for i in which {
+        set items[i].state = "sent on"
+        w = Order {
+          id = "{clock.now()}{dice.roll(100, 999)}{i}",
+          address = items[i].track.address,
+          format = ["m4a", "mp3", "mp3"][more_.quality],
+          kbps = [320, 192, 96][more_.quality],
+          whole_list = false,
+          target = swap_target,
+          play = false,
+          skip_known = true,
+        }
+        if more_.manual {
+          set w.format = more_.format
+          set w.kbps = more_.kbps
+          if w.format == "best" {
+            set w.kbps = 0
+          }
+        }
+        emit order(w)
+      }
+      send self.swap_end(length(which))
+    }
+  }
+
+  on swap_progress(n: whole, much: real) {
+    if n >= 0 and n < length(items) {
+      set items[n].state = "coming"
+      set items[n].done = much
+    }
+  }
+
+  on swap_file(n: whole, file: text) {
+    if n >= 0 and n < length(items) {
+      if file == "" {
+        set items[n].state = "failed"
+      } else {
+        set items[n].state = "here"
+        set items[n].file = file
+        if items[n].track.address != "" {
+          emit remember(file, items[n].track.address)
+        }
+      }
+    }
+  }
+
+  on swap_done() {
+    here = 0
+    failed = 0
+    for i in 0 to length(items) - 1 {
+      if items[i].state == "here" {
+        set here = here + 1
+      } else if items[i].picked and items[i].match != "have" {
+        set items[i].state = "failed"
+        set failed = failed + 1
+      }
+    }
+    set swap_words = "Done. Received {here}"
+    if failed > 0 {
+      set swap_words = "{swap_words} · {failed} failed"
+    }
+    send self.swap_end(-1)
+    if away {
+      phone.notify("swap", "Swap", swap_words)
+    }
+  }
+
+  // Everything is here: put it into the library and the playlist, in its order.
+  on swap_end(sent_on: whole) {
+    order_ = [] of text
+    names = [] of text
+    for i in items {
+      if i.state == "here" {
+        add "+{i.file}" to order_
+        add i.file to names
+      } else if i.key != "" and not (i.picked and i.state == "sent on") {
+        add "={i.key}" to order_
+      }
+    }
+    if length(order_) > 0 and (swap_keep or length(names) > 0) {
+      add Cargo {
+        files = names,
+        known = [] of text,
+        target = swap_target,
+        play = false,
+        order = order_,
+      } to landing
+      set tries = 0
+      send self.land()
+    }
+    if sent_on == 0 {
+      set swap_words = "Nothing to download"
+    } else if sent_on > 0 {
+      set swap_words = "{sent_on} on the way with Uplink"
+    }
+    if length(order_) == 0 and sent_on <= 0 and swap_keep {
+      // Nothing came, so an empty playlist would only be in the way.
+      rest = [] of Playlist
+      for p in lists {
+        if p.id != swap_target {
+          add p to rest
+        }
+      }
+      set lists = rest
+      send self.save_lists()
+    } else if swap_keep {
+      set swap_words = "{swap_words} · playlist ready"
+    }
+    set swapping = "done"
+  }
+
+  on act_swap(what: text, n: whole) {
+    if what == "swap" {
+      send self.open_swap()
+    } else if what == "share list" {
+      send self.open_swap()
+      send self.share_group(group)
+    } else if what == "share own" {
+      if n < length(own) {
+        send self.share_group(own[n])
+      }
+    } else if what == "share how" {
+      set swap_near = n == 0
+      set scrolls["swap"] = 0.0
+    } else if what == "share again" {
+      if swap_list.title != "" and length(swap_list.songs) > 0 {
+        set swap_code = ""
+        set qr_for = ""
+        set swapping = "share"
+        send self.share_now()
+      } else {
+        set swapping = ""
+      }
+    } else if what == "allow" or what == "deny" {
+      if n < length(swap_asking) {
+        emit allow(swap_asking[n].id, what == "allow")
+      }
+    } else if what == "share links" {
+      phone.share(links_text(swap_list.title, tracks_of(songs, swap_list.songs, origins)))
+      if not on_phone() {
+        set news = "Copied the list"
+        set news_left = 2.0
+      }
+    } else if what == "share m3u" {
+      lines = ["#EXTM3U"]
+      for k in swap_list.songs {
+        add "#EXTINF:{round(songs[k].seconds)},{songs[k].artist} - {songs[k].title}" to lines
+        add music.file(songs[k].id) to lines
+      }
+      files.save("share.m3u", "{join(lines, "\n")}\n") else { }
+      phone.export("share.m3u", "{replace(replace(swap_list.title, "/", "-"), ":", "-")}.m3u")
+    } else if what == "scan" {
+      if camera.allowed() {
+        send self.may_look(true)
+      } else {
+        camera.ask()
+      }
+    } else if what == "look around" {
+      set rooms = [] of Invite
+      near.search()
+      set news = "Looking around…"
+      set news_left = 2.0
+    } else if what == "enter room" {
+      if n < length(rooms) {
+        set room_ = rooms[n]
+        set typed_in["swap code"] = ""
+        set typing = "swap code"
+        phone.keyboard(true)
+      }
+    } else if what == "type code" {
+      set typing = "swap code"
+      phone.keyboard(true)
+    } else if what == "use code" {
+      code_ = trim(typed_in["swap code"] else "")
+      if length(code_) < 8 {
+        set news = "The code has eight letters and digits"
+        set news_left = 2.0
+      } else {
+        set room_.code = code_
+        send self.go_in()
+      }
+    } else if what == "paste list" {
+      send self.swap_heard(phone.paste())
+    } else if what == "pick item" {
+      if n < length(items) {
+        if items[n].match != "have" {
+          set items[n].picked = not items[n].picked
+        }
+      }
+    } else if what == "pick new" or what == "pick none" {
+      for i in 0 to length(items) - 1 {
+        set items[i].picked = what == "pick new" and items[i].match == "new"
+      }
+    } else if what == "keep list" {
+      set swap_keep = not swap_keep
+    } else if what == "type swap name" {
+      set typing = "swap name"
+      phone.keyboard(true)
+    } else if what == "swap go" {
+      send self.swap_go()
+    } else if what == "stop swap" {
+      emit quit_swap()
+      send self.swap_done()
+    } else if what == "swap over" {
+      set swapping = ""
+      if n == 1 {
+        send self.open_uplink()
+      } else {
+        set tool = ""
+      }
     }
   }
 
@@ -718,18 +1596,18 @@ body Disc {
     if what == "uplink" {
       send self.open_uplink()
     } else if what == "leave uplink" {
-      set uplinking = false
+      set tool = ""
     } else if what == "address" {
       set typing = "address"
       phone.keyboard(true)
     } else if what == "paste" {
       words = phone.paste()
-      found = link_in(words)
-      if found == "" {
+      link_ = link_in(words)
+      if link_ == "" {
         set news = "Copy a link first"
         set news_left = 2.0
       } else {
-        send self.set_address(found)
+        send self.set_address(link_)
       }
     } else if what == "clear address" {
       set address = ""
@@ -798,19 +1676,20 @@ body Disc {
       emit update()
     } else {
       send self.act_lyrics(what, n)
+      send self.act_radio(what, n)
       return
     }
     keep("more.json", to_json(more_))
   }
 
   on transmit() {
-    found = link_in(address)
-    if found == "" {
+    link_ = link_in(address)
+    if link_ == "" {
       return
     }
     w = Order {
       id = "{clock.now()}{dice.roll(100, 999)}",
-      address = found,
+      address = link_,
       format = more_.format,
       kbps = more_.kbps,
       whole_list = whole_list,
@@ -1143,6 +2022,8 @@ body Disc {
       return
     }
     set waiting = false
+    set on_radio = false
+    set air_title = ""
     set jumped = from
     music.background(true)
     fx.speed(speed)
@@ -1165,6 +2046,13 @@ body Disc {
   // The notification's own buttons.
   on buttons() {
     heart = "heart"
+    if on_radio {
+      if loved(loved_stations, air.id) {
+        set heart = "heart on"
+      }
+      music.buttons([heart])
+      return
+    }
     if at >= 0 and at < length(queue) {
       if has(hearted, songs[queue[at]].key) {
         set heart = "heart on"
@@ -1178,7 +2066,9 @@ body Disc {
   }
 
   on pressed(name: text) {
-    if starts(name, "heart") {
+    if starts(name, "heart") and on_radio {
+      send self.love_station(air)
+    } else if starts(name, "heart") {
       if at >= 0 and at < length(queue) {
         send self.love(queue[at])
       }
@@ -1188,7 +2078,15 @@ body Disc {
   }
 
   on toggle() {
-    if at < 0 or at >= length(queue) {
+    if on_radio {
+      if music.playing() {
+        music.pause()
+      } else if air_state == "off" {
+        send self.tune_now(air)
+      } else {
+        music.resume()
+      }
+    } else if at < 0 or at >= length(queue) {
       if length(songs) > 0 {
         send self.play_song(dice.roll(0, length(songs) - 1))
       }
@@ -1236,6 +2134,10 @@ body Disc {
   }
 
   on next() {
+    if on_radio {
+      send self.other_station(1)
+      return
+    }
     if length(queue) == 0 {
       return
     }
@@ -1249,6 +2151,10 @@ body Disc {
   }
 
   on previous() {
+    if on_radio {
+      send self.other_station(-1)
+      return
+    }
     if length(queue) == 0 {
       return
     }
@@ -1266,6 +2172,10 @@ body Disc {
 
   // The song ended by itself, or can't be played.
   on finished() {
+    if on_radio {
+      set air_state = "off"
+      return
+    }
     if waiting or at < 0 or at >= length(queue) {
       return
     }
@@ -1498,6 +2408,10 @@ body Disc {
 
   on hidden() {
     set away = true
+    if swapping == "scan" {
+      set swapping = ""
+      camera.close()
+    }
     send self.tidy()
     send self.save_queue()
     if searching or typing != "" {
@@ -1509,6 +2423,9 @@ body Disc {
 
   on shown_again() {
     set away = false
+    if tool == "swap" {
+      clock.ring("rooms", 1.0)
+    }
     if allowed {
       send self.load()
     } else if music.allowed() {
@@ -1520,6 +2437,14 @@ body Disc {
   on rang(name: text) {
     if name == "land" {
       send self.land()
+    } else if name == "look" {
+      send self.look()
+    } else if name == "rooms" and tool == "swap" and not away {
+      // Someone may have begun to share since.
+      if swapping == "" {
+        near.search()
+      }
+      clock.ring("rooms", 4.0)
     }
     if name != "sleep" or sleep_at == 0 {
       return
@@ -1615,9 +2540,9 @@ body Disc {
       set fling = -dy * 60.0
       set flinging = "sheet"
     } else if dragged == "page" {
-      send self.scroll_by(self_page(open, singing, uplinking, shown_page, tab, in_group), -dy)
+      send self.scroll_by(self_page(open, singing, tool, shown_page, tab, in_group), -dy)
       set fling = -dy * 60.0
-      set flinging = self_page(open, singing, uplinking, shown_page, tab, in_group)
+      set flinging = self_page(open, singing, tool, shown_page, tab, in_group)
     } else if dragged != "" and dragged != "mini" {
       send self.scroll_by(dragged, -dx)
       set fling = -dx * 60.0
@@ -1638,7 +2563,7 @@ body Disc {
     if sheet != "" {
       send self.scroll_by("sheet", amount * 60.0)
     } else {
-      send self.scroll_by(self_page(open, singing, uplinking, shown_page, tab, in_group), amount * 60.0)
+      send self.scroll_by(self_page(open, singing, tool, shown_page, tab, in_group), amount * 60.0)
     }
   }
 
@@ -1668,6 +2593,14 @@ body Disc {
       } else if y - start_y < -39.0 {
         set open = true
       }
+    } else if how == "slide" and on_radio {
+      if abs(slide) > canvas.width() * 0.2 {
+        if slide < 0.0 {
+          send self.other_station(1)
+        } else {
+          send self.other_station(-1)
+        }
+      }
     } else if how == "slide" {
       if slide < -canvas.width() * 0.2 and at + 1 < length(queue) {
         set slide = canvas.width() * 0.8
@@ -1682,7 +2615,7 @@ body Disc {
         set rise = max(0.0, 1.0 - pull / canvas.height())
         set pull = 0.0
         set open = false
-      } else if pull < -70.0 and not singing {
+      } else if pull < -70.0 and not singing and not on_radio {
         set singing = true
         set clear = false
       }
@@ -1754,6 +2687,14 @@ body Disc {
       set sheet_song = n
       set scrolls["sheet"] = 0.0
       set sheet = "song"
+    } else if what == "station" {
+      list_ = self_dial(dial, in_reach, loved_stations, my_stations, last_stations)
+      if n < length(list_) {
+        phone.buzz(0.03)
+        set station_held = list_[n]
+        set scrolls["sheet"] = 0.0
+        set sheet = "station"
+      }
     } else if what == "disc" {
       phone.buzz(0.03)
       set sheet = "queue"
@@ -2158,8 +3099,10 @@ body Disc {
     } else if typing != "" {
       set typing = ""
       phone.keyboard(false)
-    } else if uplinking {
-      set uplinking = false
+    } else if tool == "swap" {
+      send self.leave_swap()
+    } else if tool != "" {
+      set tool = ""
     } else if searching {
       set searching = false
       phone.keyboard(false)
@@ -2199,6 +3142,9 @@ body Disc {
       set want_title = "{want_title}{letter}"
     } else if typing == "artist" {
       set want_artist = "{want_artist}{letter}"
+    } else if typing != "" {
+      set typed_in[typing] = "{typed_in[typing] else ""}{letter}"
+      send self.edited()
     } else if searching {
       set query = "{query}{letter}"
       set scrolls["songs"] = 0.0
@@ -2222,13 +3168,18 @@ body Disc {
           set want_title = part(want_title, 0, length(want_title) - 1)
         } else if typing == "artist" and length(want_artist) > 0 {
           set want_artist = part(want_artist, 0, length(want_artist) - 1)
+        } else if length(typed_in[typing] else "") > 0 {
+          set typed_in[typing] = part(typed_in[typing], 0, length(typed_in[typing]) - 1)
+          send self.edited()
         }
       } else if name == "enter" {
         if typing == "address" {
           set typing = ""
           phone.keyboard(false)
-        } else {
+        } else if typing == "title" or typing == "artist" {
           send self.hunt_lyrics()
+        } else {
+          send self.entered()
         }
       }
     } else if searching {
@@ -2336,7 +3287,7 @@ body Disc {
       set held = held + seconds
       if held > 0.45 {
         z = zone_at(zones, start_x, start_y)
-        if z.what == "song" or z.what == "pick" or z.what == "hero" or z.what == "hero play" or z.what == "disc" {
+        if z.what == "song" or z.what == "pick" or z.what == "hero" or z.what == "hero play" or z.what == "disc" or z.what == "station" {
           set dragged = "held"
           send self.hold(z.what, z.n)
         }
@@ -2345,6 +3296,20 @@ body Disc {
     set news_left = max(0.0, news_left - seconds)
     if playing and clock.now() - saved_at > 10000 {
       send self.save_queue()
+    }
+    if rise > 0.0 and more_.bars {
+      send_ = [] of real
+      if playing {
+        set send_ = fx.levels(36)
+      }
+      if length(send_) == 36 or length(levels) == 36 {
+        // What is really heard. A bar jumps up and falls slowly, also when the music stops.
+        calm = [] of real
+        for i in 0 to 35 {
+          add max(send_[i] else 0.0, (levels[i] else 0.0) * power(0.82, max(1, round(beat * 60.0)))) to calm
+        }
+        set levels = calm
+      }
     }
     // Covers are loaded in the background. Draw one that has come, and ask for the next.
     for wish in wishes {
@@ -2388,8 +3353,12 @@ body Disc {
       draw_stars(stars, 0.0, w, h, h, 0.0, space, l)
       if not allowed {
         send self.draw_ask(w, h)
-      } else if uplinking {
+      } else if tool == "uplink" {
         send self.draw_uplink(w, h)
+      } else if tool == "radio" {
+        send self.draw_radio(w, h)
+      } else if tool == "swap" {
+        send self.draw_swap(w, h)
       } else if in_group {
         send self.draw_group(w, h)
       } else if shown_page == "library" {
@@ -2406,7 +3375,11 @@ body Disc {
   // the page, the small player, the large player, and a sheet on top.
   on front(w: real, h: real) {
     if rise < 1.0 or pull > 0.5 {
-      send self.draw_mini(w, h)
+      if on_radio {
+        send self.draw_mini_air(w, h)
+      } else {
+        send self.draw_mini(w, h)
+      }
     }
     if rise > 0.0 {
       send self.draw_player(w, h, h * (1.0 - rise) + max(0.0, pull))
@@ -2533,7 +3506,7 @@ body Disc {
   // ---- the front page ----
 
   on draw_home(w: real, h: real) {
-    bottom = h - mini_room(length(queue))
+    bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
     t = "STELLAR//DISC"
     neon(t, (w - wide(t, 20.0, 1, 3.0)) / 2.0, 14.0, 20.0, w, l.one)
     icon("search", w - 88.0, 16.0, 24.0, l.one)
@@ -2639,25 +3612,17 @@ body Disc {
       set y = y + 154.0
     }
     // Quick ways to other places.
-    chip("▤ FULL LIBRARY", 16.0, y, false, l.one)
-    add Zone {
-      x = 16.0,
-      y = y - 6.0,
-      w = chip_width("▤ FULL LIBRARY"),
-      h = 42.0,
-      what = "library",
-      n = 0,
-    } to making
-    up_x = 24.0 + chip_width("▤ FULL LIBRARY")
-    chip("⇣ UPLINK", up_x, y, false, l.one)
-    add Zone {
-      x = up_x,
-      y = y - 6.0,
-      w = chip_width("⇣ UPLINK"),
-      h = 42.0,
-      what = "uplink",
-      n = 0,
-    } to making
+    jump_names = ["▤ FULL LIBRARY", "⇣ UPLINK", "RADIO", "⇄ SWAP"]
+    jump_acts = ["library", "uplink", "radio", "swap"]
+    jx = 16.0 - (scrolls["jumps"] else 0.0)
+    for i in 0 to 3 {
+      jw = chip_width(jump_names[i])
+      chip(jump_names[i], jx, y, false, l.one)
+      add Zone { x = jx, y = y - 6.0, w = jw, h = 42.0, what = jump_acts[i], n = 0 } to making
+      set jx = jx + jw + 8.0
+    }
+    set limits["jumps"] = max(0.0, jx + (scrolls["jumps"] else 0.0) + 8.0 - w)
+    add Zone { x = 0.0, y = y - 6.0, w = w, h = 42.0, what = "jumps", n = 0 } to strips
     set y = y + 44.0
     // The lists.
     set y = y + 18.0
@@ -2816,7 +3781,7 @@ body Disc {
   // ---- the library ----
 
   on draw_library(w: real, h: real) {
-    bottom = h - mini_room(length(queue))
+    bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
     under = bottom
     if selecting and tab == 0 {
       set bottom = bottom - 60.0
@@ -3134,7 +4099,7 @@ body Disc {
 
   // An album, artist, folder or list.
   on draw_group(w: real, h: real) {
-    bottom = h - mini_room(length(queue))
+    bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
     under = bottom
     if selecting {
       set bottom = bottom - 60.0
@@ -3182,8 +4147,8 @@ body Disc {
     icons = [] of text
     acts = [] of text
     if mine {
-      set icons = ["delete", "edit", "push_pin"]
-      set acts = ["drop list", "rename list", "pin list"]
+      set icons = ["delete", "edit", "share", "push_pin"]
+      set acts = ["drop list", "rename list", "share list", "pin list"]
     } else if starts(group.key, "FOLDER:") {
       set icons = ["visibility_off"]
       set acts = ["hide group"]
@@ -3297,6 +4262,10 @@ body Disc {
     draw_stars(stars, off, w, h, horizon, sun_size(w, h), space, l)
     moving_sunset(off, w, h, horizon, space, l)
     middle = w / 2.0
+    if on_radio {
+      send self.draw_air(w, h, off)
+      return
+    }
     icon("keyboard_arrow_down", 32.0, off + 16.0, 32.0, high())
     add Zone { x = 20.0, y = off + 4.0, w = 56.0, h = 56.0, what = "close player", n = 0 } to making
     say_middle("NOW PLAYING", middle - 12.0, off + 14.0, 12.0, 1, 4.0, l.one)
@@ -3361,7 +4330,11 @@ body Disc {
   }
 
   on draw_disc(n: whole, x: real, y: real, r: real) {
-    s = songs[n]
+    // A station has its logo in the middle; its number is -1.
+    mark = "air {air.id}"
+    if n >= 0 {
+      set mark = songs[n].key
+    }
     breath = 0.75 + 0.125 * (1.0 + sin(time * 128.6))
     energy = (breath - 0.75) * 2.0 * live
     if length(levels) == 36 {
@@ -3386,12 +4359,17 @@ body Disc {
       set record_for = ""
     }
     // Until the cover is there, the label shows a star.
-    ready = record_for == "{s.key} true" or music.ready(s.id)
-    need = "{s.key} {ready}"
+    ready = air_art != 0
+    if n >= 0 {
+      set ready = record_for == "{mark} true" or music.ready(songs[n].id)
+    }
+    need = "{mark} {ready}"
     if need != record_for {
       cover = 0
-      if ready {
-        set cover = music.cover(s.id)
+      if ready and n >= 0 {
+        set cover = music.cover(songs[n].id)
+      } else if ready {
+        set cover = air_art
       }
       canvas.draw_on(record)
       canvas.picture(vinyl, 0.0, 0.0, full * 2.0 + 4.0, full * 2.0 + 4.0)
@@ -3506,31 +4484,7 @@ body Disc {
     canvas.everywhere()
     add Zone { x = left, y = y - 6.0, w = room, h = 42.0, what = "chips", n = 0 } to strips
     // Bars that dance.
-    set y = top + 104.0
-    step = (room + 3.0) / 36.0
-    level = 0.06 + 0.94 * live
-    real_ = [] of real
-    if more_.bars and playing {
-      set real_ = fx.levels(36)
-    }
-    if length(real_) == 36 or length(levels) == 36 and more_.bars {
-      // What is really heard. A bar jumps up and falls slowly, also when the music stops.
-      calm = [] of real
-      for i in 0 to 35 {
-        add max(real_[i] else 0.0, (levels[i] else 0.0) * power(0.82, max(1, round(beat * 60.0)))) to calm
-      }
-      set levels = calm
-    }
-    for i in 0 to 35 {
-      k = to_real(i)
-      v = (sin((time * 3.1 + k * 0.7) * 57.3) * 0.5 + 0.5) * (sin((time * 1.7 + k * 0.23) * 57.3) * 0.5 + 0.5)
-      set v = v + 0.25 * (sin((time * 7.3 + k * 1.9) * 57.3) * 0.5 + 0.5)
-      if length(levels) == 36 {
-        set v = levels[i]
-      }
-      tall = 34.0 * (0.08 + 0.92 * min(1.0, v) * level)
-      canvas.box(left + k * step, y + 34.0 - tall, step - 3.0, tall, canvas.linear(0.0, y, 0.0, y + 34.0, [l.two, l.one]))
-    }
+    dance(levels, left, top + 104.0, room, time, live, l)
     // The slider.
     set y = top + 144.0
     long_ = s.seconds
@@ -3772,7 +4726,7 @@ body Disc {
   // ---- Uplink ----
 
   on draw_uplink(w: real, h: real) {
-    bottom = h - mini_room(length(queue))
+    bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
     top = 64.0
     canvas.only(0.0, top, w, bottom - top)
     y = top - (scrolls["uplink"] else 0.0)
@@ -4068,6 +5022,940 @@ body Disc {
     send self.front(w, h)
   }
 
+  // ---- radio ----
+
+  on draw_mini_air(w: real, h: real) {
+    y = h - 74.0
+    wide_ = w - 24.0
+    playing = music.playing()
+    glass(12.0, y, wide_, 66.0, 14.0, l.one, 14.0, faint(panel(), 0.94))
+    canvas.box(26.0, y, wide_ - 14.0, 2.0, faint(l.one, 0.2 + 0.4 * live))
+    station_art(air, logos[air.id] else 0, 22.0, y + 12.0, 44.0, panel(), l)
+    line_ = air_line(air, air_state, air_title, playing)
+    say_fit(air.name, 78.0, y + 13.0, 14.0, 3, 0.3, wide_ - 174.0, high())
+    say_fit(line_, 78.0, y + 35.0, 12.0, 2, 0.4, wide_ - 174.0, low())
+    what = "play_arrow"
+    if playing {
+      set what = "pause"
+    }
+    icon(what, w - 107.0, y + 18.0, 30.0, l.one)
+    icon("skip_next", w - 56.0, y + 21.0, 24.0, high())
+    add Zone { x = 12.0, y = y, w = wide_, h = 66.0, what = "mini", n = 0 } to making
+    add Zone { x = w - 116.0, y = y, w = 48.0, h = 66.0, what = "mini play", n = 0 } to making
+    add Zone { x = w - 68.0, y = y, w = 56.0, h = 66.0, what = "mini next", n = 0 } to making
+  }
+
+  // Now Playing for a station: no slider, because there is nothing to move to.
+  on draw_air(w: real, h: real, off: real) {
+    playing = music.playing()
+    middle = w / 2.0
+    icon("keyboard_arrow_down", 32.0, off + 16.0, 32.0, high())
+    add Zone { x = 20.0, y = off + 4.0, w = 56.0, h = 56.0, what = "close player", n = 0 } to making
+    say_middle("NOW PLAYING", middle, off + 14.0, 12.0, 1, 4.0, l.one)
+    t = "● ON AIR"
+    if air_state == "tuning" {
+      set t = "TUNING IN…"
+    } else if air_state == "off" {
+      set t = "NO SIGNAL"
+    }
+    say_middle(t, middle, off + 35.0, 10.0, 0, 2.0, low())
+    icon("radio", w - 60.0, off + 20.0, 24.0, high())
+    add Zone { x = w - 72.0, y = off + 8.0, w = 56.0, h = 48.0, what = "radio", n = 0 } to making
+    sideways = w > h
+    left = 24.0
+    room = w - 48.0
+    low_ = off + h - 300.0
+    x = middle
+    top = off + 64.0
+    size = min(room, low_ - top)
+    y = (top + low_) / 2.0
+    if sideways {
+      set room = (w - 68.0) / 2.0
+      set left = 44.0 + room
+      set low_ = off + max(60.0, (h - 292.0) / 2.0 + 24.0)
+      set x = 24.0 + room / 2.0
+      set size = min(room, h - 90.0)
+      set y = off + 60.0 + (h - 76.0) / 2.0
+    }
+    set size = max(80.0, size)
+    send self.draw_disc(-1, x + slide, y, size * 0.43 * (1.0 - 0.12 * min(1.0, abs(slide) / w)))
+    center = left + room / 2.0
+    title = air_title
+    under = air.name
+    if title == "" {
+      set title = air.name
+      set under = about_station(air)
+    }
+    long = wide(title, 22.0, 4, 0.3)
+    if long <= room {
+      say_middle(title, center, low_, 22.0, 4, 0.3, high())
+    } else {
+      // A long title goes round.
+      gap = room / 3.0
+      p = time * 30.0 / (long + gap)
+      shift = max(0.0, (p - to_real(floor(p))) * (long + gap) - 40.0)
+      canvas.only(left, low_ - 4.0, room, 40.0)
+      say(title, left - shift, low_, 22.0, 4, 0.3, high())
+      say(title, left - shift + long + gap, low_, 22.0, 4, 0.3, high())
+      canvas.everywhere()
+    }
+    say_middle(fit(under, 13.0, 0, 0.3, room), center, low_ + 32.0, 13.0, 0, 0.3, l.ink)
+    // The chips.
+    cy = low_ + 62.0
+    names = ["☆ SAVE STATION", "SLEEP"]
+    acts = ["love air", "sleep"]
+    saved = loved(loved_stations, air.id)
+    if saved {
+      set names[0] = "★ SAVED"
+    }
+    if sleep_at > 0 {
+      set names[1] = clock_text(to_real(max(0, sleep_at - clock.now())) / 1000.0)
+    }
+    if air_title != "" {
+      add "⇣ FIND SONG" to names
+      add "find live" to acts
+    }
+    total = -8.0
+    for name in names {
+      set total = total + chip_width(name) + 8.0
+    }
+    set limits["chips"] = max(0.0, total - room)
+    cx = center - total / 2.0
+    if total > room {
+      set cx = left - min(limits["chips"], scrolls["chips"] else 0.0)
+    }
+    canvas.only(left, cy - 4.0, room, 40.0)
+    for i in 0 to length(names) - 1 {
+      chip(names[i], cx, cy, i == 0 and saved or i == 1 and sleep_at > 0, l.one)
+      add Zone {
+        x = cx,
+        y = cy - 6.0,
+        w = chip_width(names[i]),
+        h = 42.0,
+        what = acts[i],
+        n = 0,
+      } to making
+      set cx = cx + chip_width(names[i]) + 8.0
+    }
+    canvas.everywhere()
+    add Zone { x = left, y = cy - 6.0, w = room, h = 42.0, what = "chips", n = 0 } to strips
+    dance(levels, left, low_ + 104.0, room, time, live, l)
+    // Live.
+    ly = low_ + 158.0
+    canvas.round_box(left, ly, room, 4.0, 2.0, faint(l.one, 0.18 + 0.37 * live))
+    glow_ = 0.4
+    set t = "LIVE · PAUSED"
+    if playing {
+      set t = "LIVE"
+      set glow_ = 0.5 + 0.5 * sin(time * 200.0)
+    }
+    canvas.circle(left + 4.0, ly + 21.0, 4.0, faint(red(), 0.3 + 0.7 * max(0.0, glow_)))
+    say(t, left + 16.0, ly + 13.0, 12.0, 0, 3.0, low())
+    // The buttons.
+    by = low_ + 256.0
+    round_button(center, by, 40.0, l)
+    what = "play_arrow"
+    if playing {
+      set what = "pause"
+    }
+    icon(what, center - 21.0, by - 21.0, 42.0, void())
+    add Zone { x = center - 42.0, y = by - 42.0, w = 84.0, h = 84.0, what = "play", n = 0 } to making
+    step = (room / 2.0 + 16.0) / 2.0 + 4.0
+    icon("skip_previous", center - step - 19.0, by - 19.0, 38.0, high())
+    icon("skip_next", center + step - 19.0, by - 19.0, 38.0, high())
+    add Zone {
+      x = center - step - 27.0,
+      y = by - 30.0,
+      w = 54.0,
+      h = 60.0,
+      what = "previous",
+      n = 0,
+    } to making
+    add Zone {
+      x = center + step - 27.0,
+      y = by - 30.0,
+      w = 54.0,
+      h = 60.0,
+      what = "next",
+      n = 0,
+    } to making
+    send self.over(w, h)
+  }
+
+  on draw_radio(w: real, h: real) {
+    bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
+    head = [] of Zone
+    icon("arrow_back", 16.0, 20.0, 24.0, high())
+    neon("RADIO", 52.0, 14.0, 20.0, w, l.one)
+    add Zone { x = 0.0, y = 4.0, w = 52.0, h = 56.0, what = "leave tool", n = 0 } to head
+    x = w - 16.0 - chip_width("+ ADD")
+    chip("+ ADD", x, 17.0, false, l.one)
+    add Zone {
+      x = x,
+      y = 10.0,
+      w = chip_width("+ ADD"),
+      h = 44.0,
+      what = "add station",
+      n = 0,
+    } to head
+    if on_radio {
+      set x = x - 8.0 - chip_width("● ON AIR")
+      chip("● ON AIR", x, 17.0, true, l.one)
+      add Zone {
+        x = x,
+        y = 10.0,
+        w = chip_width("● ON AIR"),
+        h = 44.0,
+        what = "air player",
+        n = 0,
+      } to head
+    }
+    row_ = chip_strip(["DISCOVER", "★ FAVOURITES", "YOUR LINKS", "RECENT"], dial, "dial", scrolls["dials"] else 0.0, 68.0, l)
+    set limits["dials"] = strip_most(["DISCOVER", "★ FAVOURITES", "YOUR LINKS", "RECENT"], w)
+    add Zone { x = 0.0, y = 62.0, w = w, h = 42.0, what = "dials", n = 0 } to strips
+    for z in row_ {
+      add z to head
+    }
+    y = 108.0
+    if dial == 0 {
+      input(typed_in["station"] else "", "Search stations or genres", typing == "station", 16.0, y, w - 32.0, time, l)
+      add Zone { x = 16.0, y = y, w = w - 32.0, h = 42.0, what = "type station", n = 0 } to head
+      if (typed_in["station"] else "") != "" {
+        icon("close", w - 46.0, y + 12.0, 18.0, low())
+        add Zone {
+          x = w - 64.0,
+          y = y - 2.0,
+          w = 48.0,
+          h = 46.0,
+          what = "clear station",
+          n = 0,
+        } to head
+      }
+      set y = y + 52.0
+      lit = 0
+      for i in 1 to 3 {
+        if band.source == ["", "Radio Browser", "SomaFM", "Icecast"][i] {
+          set lit = i
+        }
+      }
+      place = "COUNTRY"
+      if band.country != "" {
+        set place = "● {upper(country_name)}"
+      }
+      names = ["ALL", "RADIO BROWSER", "SOMAFM", "ICECAST", place]
+      for z in chip_strip(names, lit, "source", scrolls["sources"] else 0.0, y, l) {
+        if z.n == 4 {
+          add Zone { x = z.x, y = z.y, w = z.w, h = z.h, what = "country", n = 0 } to head
+        } else {
+          add z to head
+        }
+      }
+      set limits["sources"] = strip_most(names, w)
+      add Zone { x = 0.0, y = y - 6.0, w = w, h = 42.0, what = "sources", n = 0 } to strips
+      set y = y + 38.0
+      tags = [] of text
+      set lit = -1
+      for i in 0 to length(genres()) - 1 {
+        add upper(genres()[i]) to tags
+        if genres()[i] == band.tag {
+          set lit = i
+        }
+      }
+      for z in chip_strip(tags, lit, "genre", scrolls["genres"] else 0.0, y, l) {
+        add z to head
+      }
+      set limits["genres"] = strip_most(tags, w)
+      add Zone { x = 0.0, y = y - 6.0, w = w, h = 42.0, what = "genres", n = 0 } to strips
+      set y = y + 40.0
+    }
+    // The stations.
+    list_ = self_dial(dial, in_reach, loved_stations, my_stations, last_stations)
+    playing = music.playing()
+    canvas.only(0.0, y, w, max(0.0, bottom - y))
+    ry = y - (scrolls["radio"] else 0.0)
+    for i in 0 to length(list_) - 1 {
+      if ry + 72.0 > y and ry < bottom {
+        s = list_[i]
+        active = on_radio and s.id == air.id
+        color = high()
+        if active {
+          canvas.box(0.0, ry, w, 72.0, faint(l.one, 0.08))
+          set color = l.one
+        }
+        send self.want_logo(s)
+        station_art(s, logos[s.id] else 0, 16.0, ry + 12.0, 48.0, void(), l)
+        room = w - 76.0 - 64.0
+        if active {
+          canvas.box(16.0, ry + 12.0, 48.0, 48.0, faint(void(), 0.55))
+          bars(31.0, ry + 27.0, 18.0, time, playing, l.one)
+        }
+        say_fit(s.name, 76.0, ry + 9.0, 15.0, 3, 0.3, room, color)
+        say_fit(about_station(s), 76.0, ry + 31.0, 12.0, 2, 0.3, room, low())
+        say(upper(s.source), 76.0, ry + 49.0, 10.0, 0, 1.5, faint(low(), 0.7))
+        add Zone { x = 0.0, y = ry, w = w - 60.0, h = 72.0, what = "station", n = i } to making
+        star = "star_border"
+        set color = low()
+        if loved(loved_stations, s.id) {
+          set star = "star"
+          set color = l.one
+        }
+        icon(star, w - 44.0, ry + 24.0, 24.0, color)
+        add Zone { x = w - 60.0, y = ry, w = 60.0, h = 72.0, what = "love station", n = i } to making
+      }
+      set ry = ry + 72.0
+    }
+    if dial == 0 and finding {
+      canvas.new_path()
+      canvas.arc_to(w / 2.0, ry + 36.0, 14.0, time * 260.0, 250.0)
+      canvas.stroke(3.0, l.one)
+      set ry = ry + 72.0
+    } else if length(list_) == 0 {
+      if dial == 0 and not reached {
+        empty_page("◎", "NO SIGNAL", "I can't reach the station lists. Check your connection, then tap a source again.", w / 2.0, y + 30.0, l.one)
+      } else if dial == 0 {
+        empty_page("◎", "NOTHING ON THIS BAND", "No stations match. Try another word, genre or source.", w / 2.0, y + 30.0, l.one)
+      } else if dial == 1 {
+        empty_page("★", "NO FAVOURITES YET", "Tap the star on any station, or SAVE STATION while it plays.", w / 2.0, y + 30.0, l.one)
+      } else if dial == 2 {
+        empty_page("◎", "ADD YOUR OWN", "Tap + ADD for a stream's link, or a .pls or .m3u link from a station's website.", w / 2.0, y + 30.0, l.one)
+      } else {
+        empty_page("◎", "NOTHING YET", "Stations you play show up here.", w / 2.0, y + 30.0, l.one)
+      }
+    } else if dial == 0 {
+      say_middle("From radio-browser.info, SomaFM and dir.xiph.org", w / 2.0, ry + 14.0, 11.0, 2, 0.2, low())
+      set ry = ry + 44.0
+    }
+    set limits["radio"] = max(0.0, ry + (scrolls["radio"] else 0.0) + 8.0 - bottom)
+    set scrolls["radio"] = min(scrolls["radio"] else 0.0, limits["radio"])
+    send self.cover_edges(y, bottom, h)
+    send self.add_zones(head)
+    send self.front(w, h)
+  }
+
+  on draw_station(left: real, y: real, w: real) {
+    s = station_held
+    station_art(s, logos[s.id] else 0, left + 20.0, y + 30.0, 48.0, panel(), l)
+    say_fit(s.name, left + 80.0, y + 34.0, 16.0, 3, 0.3, w - 100.0, high())
+    t = s.about
+    if t == "" {
+      set t = about_station(s)
+    }
+    say_fit(t, left + 80.0, y + 57.0, 13.0, 2, 0.4, w - 100.0, low())
+    names = ["★ Add to favourites", "Open the station's website", "Copy the stream's link"]
+    acts = ["held love", "held site", "held copy"]
+    if loved(loved_stations, s.id) {
+      set names[0] = "★ Remove from favourites"
+    }
+    if s.source == "Your link" {
+      add "Remove this link" to names
+      add "held remove" to acts
+    }
+    ry = y + 94.0
+    for i in 0 to length(names) - 1 {
+      color = high()
+      if acts[i] == "held remove" {
+        set color = red()
+      } else if acts[i] == "held site" and s.home == "" {
+        set color = faint(low(), 0.6)
+      }
+      say(names[i], left + 20.0, ry + 13.0, 15.0, 2, 0.4, color)
+      add Zone { x = left, y = ry, w = w, h = 48.0, what = acts[i], n = 0 } to making
+      set ry = ry + 48.0
+    }
+  }
+
+  on draw_add(left: real, y: real, w: real) {
+    neon("ADD A STATION", left + 20.0, y + 26.0, 18.0, w, l.one)
+    say_fit("A stream's link, or a .pls or .m3u link from its website.", left + 20.0, y + 54.0, 12.0, 2, 0.3, w - 40.0, low())
+    keys_ = ["address of a station", "name of a station"]
+    hints = ["https://… or http://…", "Name (optional)"]
+    for i in 0 to 1 {
+      fy = y + 82.0 + to_real(i) * 52.0
+      input(typed_in[keys_[i]] else "", hints[i], typing == keys_[i], left + 20.0, fy, w - 40.0, time, l)
+      add Zone { x = left + 20.0, y = fy, w = w - 40.0, h = 46.0, what = "type add", n = i } to making
+    }
+    say_fit(trouble_, left + 20.0, y + 188.0, 12.0, 2, 0.3, w - 40.0, red())
+    for z in chip_zones(["SAVE & PLAY", "SAVE"], "add it", [1, 0], left + 20.0, y + 216.0, w - 40.0) {
+      add z to making
+    }
+    used = chips_at(["SAVE & PLAY", "SAVE"], 0, left + 20.0, y + 216.0, w - 40.0, l)
+    if used < 0.0 {
+      return
+    }
+  }
+
+  on draw_countries(left: real, y: real, w: real, h: real) {
+    say("COUNTRY", left + 20.0, y + 30.0, 14.0, 1, 3.0, l.one)
+    names = ["EVERYWHERE"]
+    numbers = [-1]
+    lit = 0
+    for i in 0 to length(countries()) - 1 {
+      c = countries()[i]
+      add upper(part(c, 3, length(c))) to names
+      add i to numbers
+      if part(c, 0, 2) == band.country {
+        set lit = i + 1
+      }
+    }
+    top = y + 58.0
+    canvas.only(left, top, w, max(0.0, h - top))
+    cy = top + 8.0 - (scrolls["sheet"] else 0.0)
+    tall = chips_at(names, lit, left + 20.0, cy, w - 40.0, l)
+    canvas.everywhere()
+    for z in chip_zones(names, "choose country", numbers, left + 20.0, cy, w - 40.0) {
+      if z.y > top - 20.0 {
+        add z to making
+      }
+    }
+    set limits["sheet"] = max(0.0, tall + 30.0 - (h - top))
+  }
+
+  // ---- swap ----
+
+  on draw_swap(w: real, h: real) {
+    bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
+    icon("arrow_back", 16.0, 20.0, 24.0, high())
+    neon("SWAP", 52.0, 8.0, 22.0, w, l.one)
+    t = "send or receive a playlist"
+    if swapping == "share" {
+      set t = "sharing · {swap_list.title}"
+    } else if swapping == "review" or swapping == "moving" or swapping == "done" {
+      set t = "receiving · {swap_list.title}"
+    } else if swapping == "join" {
+      set t = "joining · {room_.name}"
+    }
+    say_fit(t, 52.0, 38.0, 11.0, 0, 0.5, w - 70.0, low())
+    if swapping == "share" {
+      send self.draw_share(w, bottom, h)
+    } else if swapping == "review" or swapping == "moving" or swapping == "done" {
+      send self.draw_items(w, bottom, h)
+    } else if swapping == "scan" {
+      send self.draw_scan(w, bottom, h)
+    } else if swapping == "join" or swapping == "trouble" {
+      send self.draw_wait(w, bottom, h)
+    } else {
+      send self.draw_swap_start(w, bottom, h)
+    }
+  }
+
+  // The end of each of these: cut off what is out of sight, and put the way back on top.
+  on swap_edges(w: real, top: real, bottom: real, h: real, more: list of Zone) {
+    head = more
+    add Zone { x = 0.0, y = 4.0, w = 52.0, h = 56.0, what = "leave tool", n = 0 } to head
+    send self.cover_edges(top, bottom, h)
+    send self.add_zones(head)
+    send self.front(w, h)
+  }
+
+  on draw_swap_start(w: real, bottom: real, h: real) {
+    top = 64.0
+    room = w - 32.0
+    canvas.only(0.0, top, w, bottom - top)
+    y = top + 8.0 - (scrolls["swap"] else 0.0)
+    if on_phone() {
+      big_button("SCAN QR CODE", "full", 16.0, y, room, l.one, l)
+      add Zone { x = 16.0, y = y, w = room, h = 56.0, what = "scan", n = 0 } to making
+      set y = y + 70.0
+    }
+    for row in rows_of("Ask your friend to open a playlist and tap its share icon. You both need the same Wi-Fi, or you join their phone's hotspot. Lists of links work anywhere.", 13.0, 2, room - 10.0, 5) {
+      say(row, 16.0, y, 13.0, 2, 0.2, low())
+      set y = y + 19.0
+    }
+    set y = y + 16.0
+    label("SHARING NEARBY", y)
+    aw = wide("LOOK AGAIN", 11.0, 1, 2.0)
+    say("LOOK AGAIN", w - 16.0 - aw, y, 11.0, 1, 2.0, l.one)
+    add Zone {
+      x = w - 28.0 - aw,
+      y = y - 14.0,
+      w = aw + 28.0,
+      h = 42.0,
+      what = "look around",
+      n = 0,
+    } to making
+    set y = y + 24.0
+    if length(rooms) == 0 {
+      say_fit("Nobody yet. Sharing has to be on over there.", 16.0, y, 13.0, 2, 0.2, room, low())
+      set y = y + 28.0
+    }
+    for i in 0 to length(rooms) - 1 {
+      r = rooms[i]
+      glass(16.0, y, room, 52.0, 10.0, faint(l.one, 0.45), 0.0, faint(panel(), 0.8))
+      say_fit(r.name, 30.0, y + 9.0, 15.0, 3, 0.3, room - 130.0, high())
+      say_fit(r.address, 30.0, y + 30.0, 11.0, 0, 0.0, room - 130.0, low())
+      cw = wide("TYPE CODE", 12.0, 1, 1.0)
+      say("TYPE CODE", w - 30.0 - cw, y + 18.0, 12.0, 1, 1.0, l.one)
+      add Zone { x = 16.0, y = y, w = room, h = 52.0, what = "enter room", n = i } to making
+      set y = y + 60.0
+      if room_.address == r.address and room_.code == "" {
+        input(typed_in["swap code"] else "", "Code from the other screen", typing == "swap code", 16.0, y, room - 92.0, time, l)
+        add Zone { x = 16.0, y = y, w = room - 92.0, h = 42.0, what = "type code", n = 0 } to making
+        chip("JOIN", w - 16.0 - chip_width("JOIN"), y + 6.0, true, l.one)
+        add Zone {
+          x = w - 20.0 - chip_width("JOIN"),
+          y = y,
+          w = chip_width("JOIN") + 8.0,
+          h = 42.0,
+          what = "use code",
+          n = 0,
+        } to making
+        set y = y + 54.0
+      }
+    }
+    set y = y + 12.0
+    label("SEND ONE OF YOURS", y)
+    set y = y + 24.0
+    if length(own) == 0 {
+      for row in rows_of("Make a playlist first: long-press any song and pick New playlist. Then it shows up here.", 13.0, 2, room - 10.0, 3) {
+        say(row, 16.0, y, 13.0, 2, 0.2, low())
+        set y = y + 19.0
+      }
+    }
+    for i in 0 to length(own) - 1 {
+      glass(16.0, y, room, 52.0, 10.0, faint(l.one, 0.45), 0.0, faint(panel(), 0.8))
+      say_fit(own[i].title, 30.0, y + 9.0, 15.0, 3, 0.3, room - 80.0, high())
+      say(own[i].note, 30.0, y + 30.0, 11.0, 0, 0.0, low())
+      icon("share", w - 54.0, y + 15.0, 22.0, l.one)
+      add Zone { x = 16.0, y = y, w = room, h = 52.0, what = "share own", n = i } to making
+      set y = y + 60.0
+    }
+    set y = y + 12.0
+    label("OR A LIST OF LINKS", y)
+    set y = y + 22.0
+    chip("PASTE A LIST", 16.0, y, false, l.one)
+    add Zone {
+      x = 16.0,
+      y = y - 6.0,
+      w = chip_width("PASTE A LIST"),
+      h = 42.0,
+      what = "paste list",
+      n = 0,
+    } to making
+    set y = y + 52.0
+    label("HOW SONGS ARE CHECKED", y)
+    set y = y + 24.0
+    signs_ = ["HAVE", "MAYBE", "NEW"]
+    colors = [l.one, l.ink, high()]
+    words = [
+      "You already have it. It's left out.",
+      "The same song, but another file. Yours is used, unless you tick it.",
+      "Not in your library. Ticked for you.",
+    ]
+    for i in 0 to 2 {
+      sw = sign(signs_[i], 16.0, y + 1.0, colors[i])
+      for row in rows_of(words[i], 13.0, 2, room - 70.0, 2) {
+        say(row, 16.0 + max(sw, 56.0) + 8.0, y, 13.0, 2, 0.2, low())
+        set y = y + 19.0
+      }
+      set y = y + 7.0
+    }
+    set limits["swap"] = max(0.0, y + (scrolls["swap"] else 0.0) + 12.0 - bottom)
+    set scrolls["swap"] = min(scrolls["swap"] else 0.0, limits["swap"])
+    send self.swap_edges(w, top, bottom, h, [] of Zone)
+  }
+
+  on draw_scan(w: real, bottom: real, h: real) {
+    top = 64.0
+    side = min(w - 32.0, bottom - top - 90.0)
+    x = (w - side) / 2.0
+    y = top + 10.0
+    glass(x - 2.0, y - 2.0, side + 4.0, side + 4.0, 14.0, l.one, 18.0, void())
+    canvas.only(x, y, side, side)
+    seen_ = camera.picture()
+    if seen_ != 0 {
+      square(seen_, x, y, side, 1, l)
+    }
+    canvas.everywhere()
+    trim_corners(x, y, side, side, 14.0, void())
+    // A line that goes up and down.
+    ly = y + side * (0.5 + 0.42 * sin(time * 90.0))
+    canvas.box(x + 20.0, ly, side - 40.0, 2.0, l.ink)
+    say_middle("Point it at the code on the other screen.", w / 2.0, y + side + 18.0, 13.0, 2, 0.3, high())
+    send self.swap_edges(w, top, bottom, h, [] of Zone)
+  }
+
+  on draw_wait(w: real, bottom: real, h: real) {
+    top = 64.0
+    y = top + max(20.0, (bottom - top) * 0.28)
+    middle = w / 2.0
+    if swapping == "join" {
+      canvas.new_path()
+      canvas.arc_to(middle, y, 22.0, time * 260.0, 250.0)
+      canvas.stroke(3.0, l.one)
+    } else {
+      if ends(swap_words, "tapped Deny.") {
+        say_middle("ACCESS DENIED", middle, y - 10.0, 18.0, 1, 4.0, red())
+      } else {
+        say_middle("NO SIGNAL", middle, y - 10.0, 18.0, 1, 4.0, red())
+      }
+    }
+    set y = y + 46.0
+    for row in rows_of(swap_words, 15.0, 2, w - 64.0, 6) {
+      say_middle(row, middle, y, 15.0, 2, 0.2, high())
+      set y = y + 23.0
+    }
+    if swapping == "trouble" {
+      help = "Are both on the same Wi-Fi? Guest Wi-Fi often keeps devices apart, and a VPN can be in the way. If you joined a hotspot, turn off mobile data on that phone."
+      if ends(swap_words, "tapped Deny.") {
+        set help = ""
+      }
+      for row in rows_of(help, 12.0, 2, w - 64.0, 5) {
+        say_middle(row, middle, y + 12.0, 12.0, 2, 0.2, low())
+        set y = y + 18.0
+      }
+      set y = y + 34.0
+      t = "TRY AGAIN"
+      chip(t, middle - chip_width(t) / 2.0, y, false, l.one)
+      add Zone {
+        x = middle - chip_width(t) / 2.0,
+        y = y - 6.0,
+        w = chip_width(t),
+        h = 42.0,
+        what = "share again",
+        n = 0,
+      } to making
+    }
+    send self.swap_edges(w, top, bottom, h, [] of Zone)
+  }
+
+  on draw_share(w: real, bottom: real, h: real) {
+    top = 64.0
+    canvas.only(0.0, top, w, bottom - top)
+    y = top + 6.0 - (scrolls["swap"] else 0.0)
+    middle = w / 2.0
+    lit = 1
+    if swap_near {
+      set lit = 0
+    }
+    for z in chip_zones(["NEARBY", "LINKS"], "share how", [0, 1], 16.0, y, w - 32.0) {
+      add z to making
+    }
+    used = chips_at(["NEARBY", "LINKS"], lit, 16.0, y, w - 32.0, l)
+    t = ".M3U"
+    chip(t, w - 16.0 - chip_width(t), y, false, l.one)
+    add Zone {
+      x = w - 16.0 - chip_width(t),
+      y = y - 6.0,
+      w = chip_width(t),
+      h = 42.0,
+      what = "share m3u",
+      n = 0,
+    } to making
+    set y = y + used + 10.0
+    side = min(300.0, w - 80.0)
+    words = ""
+    tracks_ = [] of Track
+    if length(swap_list.songs) == 0 {
+      empty_page("◌", "EMPTY ORBIT", "This playlist is empty, so there's nothing to share yet.", middle, y + 20.0, l.one)
+      set y = y + 180.0
+    } else if swap_near {
+      if swap_code != "" and swap_at != "" {
+        set words = invite_text(Invite { code = swap_code, address = swap_at, name = callsign })
+      }
+      send self.show_qr(words, middle - side / 2.0, y, side, top, bottom)
+      set y = y + side + 14.0
+      if swap_code == "" {
+        say_middle("Opening the airlock…", middle, y, 14.0, 2, 0.2, low())
+      } else if swap_at == "" {
+        say_middle("Connect to Wi-Fi or turn on your hotspot first.", middle, y, 14.0, 2, 0.2, red())
+      } else {
+        say_middle(swap_code, middle, y, 26.0, 1, 4.0, l.one)
+      }
+      set y = y + 40.0
+      if callsign != "" {
+        say_middle("YOU ARE {upper(callsign)}", middle, y, 11.0, 0, 2.0, l.ink)
+      }
+      set y = y + 24.0
+      for row in rows_of("On the other device: SWAP, then scan this, or tap the name it finds and type the code. You both need the same Wi-Fi, or they join your hotspot. Keep this page open until it's done.", 13.0, 2, w - 56.0, 6) {
+        say_middle(row, middle, y, 13.0, 2, 0.2, low())
+        set y = y + 19.0
+      }
+      set y = y + 14.0
+      set t = "WAITING FOR SOMEONE…"
+      color = low()
+      if swap_guests == 0 and swap_sent > 0 {
+        set t = "{swap_sent} SENT · WAITING FOR SOMEONE…"
+      } else if swap_guests > 0 {
+        set t = "{swap_guests} CONNECTED · {swap_sent} SENT"
+        set color = l.ink
+      }
+      say_middle(t, middle, y, 12.0, 1, 2.0, color)
+      set y = y + 30.0
+    } else {
+      set tracks_ = tracks_of(songs, swap_list.songs, origins)
+      linked = 0
+      for k in tracks_ {
+        if k.address != "" {
+          set linked = linked + 1
+        }
+      }
+      say_middle("{linked} of {length(tracks_)} have a link.", middle, y, 15.0, 3, 0.2, high())
+      set y = y + 24.0
+      if linked < length(tracks_) {
+        for row in rows_of("Only songs from Uplink in this app have one. NEARBY sends all of them.", 12.0, 2, w - 56.0, 3) {
+          say_middle(row, middle, y, 12.0, 2, 0.2, low())
+          set y = y + 18.0
+        }
+      }
+      set y = y + 14.0
+      if linked > 0 {
+        big_button("SHARE AS TEXT ▶", "line", 16.0, y, w - 32.0, l.one, l)
+        add Zone { x = 16.0, y = y, w = w - 32.0, h = 56.0, what = "share links", n = 0 } to making
+        set y = y + 74.0
+        set words = links_text(swap_list.title, tracks_)
+        if length(words) <= 900 {
+          send self.show_qr(words, middle - side / 2.0, y, side, top, bottom)
+          set y = y + side + 14.0
+          say_middle("Or scan this. No shared Wi-Fi needed.", middle, y, 12.0, 2, 0.2, low())
+        } else {
+          say_middle("Too many links for a QR code.", middle, y, 12.0, 2, 0.2, low())
+        }
+        set y = y + 26.0
+      }
+    }
+    say_middle("Only share music you have the rights to share.", middle, y, 11.0, 2, 0.2, low())
+    set y = y + 26.0
+    set limits["swap"] = max(0.0, y + (scrolls["swap"] else 0.0) - bottom)
+    set scrolls["swap"] = min(scrolls["swap"] else 0.0, limits["swap"])
+    send self.show_asking(w, h)
+    more = [] of Zone
+    if length(swap_asking) > 0 {
+      y0 = h * 0.3
+      set more = [
+        Zone { x = 0.0, y = 0.0, w = w, h = h, what = "", n = 0 },
+        Zone {
+          x = middle - 130.0,
+          y = y0 + 126.0,
+          w = 120.0,
+          h = 50.0,
+          what = "deny",
+          n = 0,
+        },
+        Zone {
+          x = middle + 10.0,
+          y = y0 + 126.0,
+          w = 120.0,
+          h = 50.0,
+          what = "allow",
+          n = 0,
+        },
+      ]
+    }
+    send self.swap_edges(w, top, bottom, h, more)
+  }
+
+  // The code as a picture, dark on light with an edge, or cameras won't find it.
+  on show_qr(words: text, x: real, y: real, side: real, top: real, bottom: real) {
+    if words != qr_for {
+      if qr != 0 {
+        canvas.forget(qr)
+        set qr = 0
+      }
+      set qr_for = words
+      if words != "" {
+        rows = codes.rows(words) else [] of text
+        if length(rows) > 0 {
+          cell = side / to_real(length(rows) + 8)
+          set qr = canvas.layer(side, side)
+          canvas.draw_on(qr)
+          canvas.box(0.0, 0.0, side, side, canvas.color(236, 240, 255))
+          for r in 0 to length(rows) - 1 {
+            c = 0
+            for sign_ in letters(rows[r]) {
+              if sign_ == "#" {
+                canvas.box(to_real(c + 4) * cell, to_real(r + 4) * cell, cell + 0.4, cell + 0.4, canvas.color(8, 6, 24))
+              }
+              set c = c + 1
+            }
+          }
+          canvas.draw_on(0)
+        }
+      }
+    }
+    canvas.only(0.0, top, canvas.width(), bottom - top)
+    glass(x - 8.0, y - 8.0, side + 16.0, side + 16.0, 14.0, l.one, 18.0, panel())
+    if qr != 0 {
+      canvas.picture(qr, x, y, side, side)
+    } else {
+      canvas.new_path()
+      canvas.arc_to(x + side / 2.0, y + side / 2.0, 20.0, time * 260.0, 250.0)
+      canvas.stroke(3.0, l.one)
+    }
+  }
+
+  // Someone wants to have it.
+  on show_asking(w: real, h: real) {
+    if length(swap_asking) == 0 {
+      return
+    }
+    canvas.everywhere()
+    canvas.box(0.0, 0.0, w, h, faint(canvas.color(0, 0, 0), 0.6))
+    wide_ = min(w - 40.0, 380.0)
+    x = (w - wide_) / 2.0
+    y = h * 0.3
+    glass(x, y, wide_, 190.0, 14.0, l.one, 20.0, panel())
+    say_middle("SOMEONE WANTS TO CONNECT", w / 2.0, y + 20.0, 13.0, 1, 2.0, l.one)
+    say_middle(fit(swap_asking[0].who, 24.0, 4, 0.3, wide_ - 40.0), w / 2.0, y + 50.0, 24.0, 4, 0.3, high())
+    say_middle("Only allow it if that's your friend's name.", w / 2.0, y + 92.0, 12.0, 2, 0.2, low())
+    chip_middle("DENY", w / 2.0 - 70.0, y + 136.0, false, l)
+    chip_middle("ALLOW", w / 2.0 + 70.0, y + 136.0, true, l)
+  }
+
+  on draw_items(w: real, bottom: real, h: real) {
+    top = 64.0
+    head = [] of Zone
+    counts = [0, 0, 0]
+    picked = 0
+    size = 0
+    for i in items {
+      if i.match == "new" {
+        set counts[0] = counts[0] + 1
+      } else if i.match == "maybe" {
+        set counts[1] = counts[1] + 1
+      } else {
+        set counts[2] = counts[2] + 1
+      }
+      if i.picked and i.match != "have" {
+        set picked = picked + 1
+        set size = size + i.track.size
+      }
+    }
+    x = 16.0
+    used = sign("{counts[0]} NEW", x, 70.0, high())
+    set x = x + used + 8.0
+    set used = sign("{counts[1]} MAYBE", x, 70.0, l.ink)
+    set x = x + used + 8.0
+    set used = sign("{counts[2]} HAVE", x, 70.0, l.one)
+    y = 98.0
+    reviewing = swapping == "review"
+    if reviewing {
+      switch_row("Save as a playlist", "With your own copies of what you have", swap_keep, y - 6.0, w, l)
+      add Zone { x = 0.0, y = y - 6.0, w = w, h = 56.0, what = "keep list", n = 0 } to head
+      set y = y + 54.0
+      if swap_keep {
+        input(typed_in["swap name"] else "", "Playlist name", typing == "swap name", 16.0, y, w - 32.0, time, l)
+        add Zone { x = 16.0, y = y, w = w - 32.0, h = 42.0, what = "type swap name", n = 0 } to head
+        set y = y + 52.0
+      }
+      for z in chip_zones(["SELECT NEW", "NONE"], "pick new", [0, 1], 16.0, y, w - 32.0) {
+        what = "pick new"
+        if z.n == 1 {
+          set what = "pick none"
+        }
+        add Zone { x = z.x, y = z.y, w = z.w, h = z.h, what = what, n = 0 } to head
+      }
+      set y = y + chips_at(["SELECT NEW", "NONE"], -1, 16.0, y, w - 32.0, l) + 4.0
+    } else {
+      for row in rows_of(swap_words, 13.0, 2, w - 40.0, 3) {
+        say(row, 16.0, y, 13.0, 2, 0.2, l.one)
+        set y = y + 19.0
+      }
+      set y = y + 8.0
+    }
+    // The button at the bottom.
+    by = bottom - 66.0
+    how = "full"
+    t = "DONE"
+    what = "swap over"
+    n = 0
+    color = l.one
+    if reviewing {
+      set what = "swap go"
+      if picked == 0 and swap_keep {
+        set t = "SAVE PLAYLIST"
+      } else if picked == 0 {
+        set t = "NOTHING SELECTED"
+        set how = "off"
+        set what = ""
+      } else if swap_near and size > 0 {
+        set t = "RECEIVE {picked} · {megabytes(size)} ▶"
+      } else if swap_near {
+        set t = "RECEIVE {picked} ▶"
+      } else {
+        set t = "DOWNLOAD {picked} WITH UPLINK ▶"
+      }
+    } else if swapping == "moving" {
+      set t = "STOP"
+      set how = "line"
+      set what = "stop swap"
+      set color = red()
+    } else if not swap_near {
+      set t = "OPEN UPLINK ▶"
+      set n = 1
+    }
+    big_button(t, how, 16.0, by, w - 32.0, color, l)
+    add Zone { x = 16.0, y = by, w = w - 32.0, h = 56.0, what = what, n = n } to head
+    // The songs.
+    until = by - 10.0
+    canvas.only(0.0, y, w, max(0.0, until - y))
+    ry = y - (scrolls["swap"] else 0.0)
+    for k in 0 to length(items) - 1 {
+      if ry + 52.0 > y and ry < until {
+        i = items[k]
+        mark = "…"
+        color_ = low()
+        if i.match == "have" {
+          set mark = "✓"
+          set color_ = l.one
+        } else if not reviewing {
+          if not i.picked {
+            set mark = "–"
+          } else if i.state == "here" {
+            set mark = "✓"
+            set color_ = l.one
+          } else if i.state == "sent on" {
+            set mark = "⇣"
+            set color_ = l.one
+          } else if i.state == "failed" {
+            set mark = "✕"
+            set color_ = red()
+          } else if i.state == "coming" {
+            set mark = "{round(i.done * 100.0)}%"
+            set color_ = l.ink
+          }
+        }
+        if reviewing and i.match != "have" {
+          tick_box(ry - 6.0, i.picked, l)
+        } else {
+          say_middle(mark, 26.0, ry + 17.0, 13.0, 1, 0.0, color_)
+        }
+        size_ = ""
+        if i.track.size > 0 {
+          set size_ = megabytes(i.track.size)
+        }
+        sw = wide(size_, 11.0, 0, 0.0)
+        say(size_, w - 16.0 - sw, ry + 19.0, 11.0, 0, 0.0, low())
+        note = i.track.artist
+        set color_ = low()
+        if i.match == "have" {
+          set note = "already in your library"
+          set color_ = l.one
+        } else if i.match == "maybe" {
+          set color_ = l.ink
+          m = index[i.key] else -1
+          set note = "you have a similar one"
+          if m >= 0 {
+            set note = "you have: {songs[m].title} — {songs[m].artist}"
+          }
+        }
+        say_fit(i.track.title, 52.0, ry + 7.0, 14.0, 3, 0.3, w - 84.0 - sw, high())
+        say_fit(note, 52.0, ry + 28.0, 12.0, 2, 0.3, w - 84.0 - sw, color_)
+        if i.state == "coming" {
+          canvas.box(52.0, ry + 47.0, w - 84.0 - sw, 2.0, faint(l.one, 0.15))
+          canvas.box(52.0, ry + 47.0, (w - 84.0 - sw) * i.done, 2.0, l.one)
+        }
+        if reviewing {
+          add Zone { x = 0.0, y = ry, w = w, h = 52.0, what = "pick item", n = k } to making
+        }
+      }
+      set ry = ry + 52.0
+    }
+    set limits["swap"] = max(0.0, ry + (scrolls["swap"] else 0.0) - until)
+    set scrolls["swap"] = min(scrolls["swap"] else 0.0, limits["swap"])
+    canvas.everywhere()
+    send self.swap_edges(w, y, until, h, head)
+  }
+
   // ---- sheets ----
 
   on draw_sheet(w: real, h: real) {
@@ -4096,6 +5984,15 @@ body Disc {
       }
     } else if sheet == "match" {
       set tall = min(h - 60.0, 620.0)
+    } else if sheet == "station" {
+      set tall = 290.0
+      if station_held.source == "Your link" {
+        set tall = 340.0
+      }
+    } else if sheet == "add station" {
+      set tall = 300.0
+    } else if sheet == "country" {
+      set tall = min(h - 60.0, 620.0)
     } else if sheet == "sleep" {
       set tall = 206.0
       if w < 440.0 {
@@ -4117,6 +6014,12 @@ body Disc {
       send self.draw_menu(left, y, wide_, h)
     } else if sheet == "match" {
       send self.draw_match(left, y, wide_, h)
+    } else if sheet == "station" {
+      send self.draw_station(left, y, wide_)
+    } else if sheet == "add station" {
+      send self.draw_add(left, y, wide_)
+    } else if sheet == "country" {
+      send self.draw_countries(left, y, wide_, h)
     } else {
       send self.draw_options(left, y, wide_)
     }
@@ -4590,6 +6493,250 @@ body Disc {
   }
 }
 
+fn loved(all: list of Station, id: text) -> truth {
+  for s in all {
+    if s.id == id {
+      return true
+    }
+  }
+  return false
+}
+
+fn self_dial(dial: whole, found: list of Station, loved_: list of Station, mine: list of Station, last_: list of Station) -> list of Station {
+  if dial == 0 {
+    return found
+  }
+  if dial == 1 {
+    return loved_
+  }
+  if dial == 2 {
+    return mine
+  }
+  return last_
+}
+
+fn logo_file(id: text) -> text {
+  return "radio/logos/{part(vault.hash(id), 0, 20)}"
+}
+
+fn ids_of(songs: list of Song, which: list of whole) -> list of whole {
+  all = [] of whole
+  for n in which {
+    add songs[n].id to all
+  }
+  return all
+}
+
+// What the other side has to know about each song.
+fn tracks_of(songs: list of Song, which: list of whole, origins: list of Origin) -> list of Track {
+  from = table of text to text
+  for o in origins {
+    set from[o.file] = o.address
+  }
+  all = [] of Track
+  for n in which {
+    s = songs[n]
+    file = file_of(s)
+    address = ""
+    if ends(s.folder, "/Stellar Disc S") {
+      set address = from[file] else ""
+    }
+    add Track {
+      title = s.title,
+      artist = s.artist,
+      album = s.album,
+      seconds = round(s.seconds),
+      size = max(0, files.size(music.file(s.id))),
+      file = file,
+      address = address,
+    } to all
+  }
+  return all
+}
+
+// Compare what comes with the library. The names are only made plain once, and then looked
+// up, so that long lists don't take long.
+fn compared(tracks_: list of Track, songs: list of Song, origins: list of Origin) -> list of Item {
+  by_name = table of text to list of whole
+  plain_artist = [] of text
+  from = table of text to text
+  for o in origins {
+    if o.address != "" {
+      set from[o.address] = o.file
+    }
+  }
+  by_file = table of text to whole
+  for n in 0 to length(songs) - 1 {
+    s = songs[n]
+    t = bare(s.title)
+    a = ""
+    if s.artist != "Unknown artist" {
+      set a = bare(s.artist)
+    }
+    add a to plain_artist
+    for name in [t, trim("{a} {t}")] {
+      if name != "" {
+        if not has(by_name, name) {
+          set by_name[name] = [] of whole
+        }
+        add n to by_name[name]
+      }
+    }
+    if ends(s.folder, "/Stellar Disc S") {
+      set by_file[file_of(s)] = n
+    }
+  }
+  items = [] of Item
+  for t in tracks_ {
+    item = Item {
+      track = t,
+      match = "new",
+      key = "",
+      picked = true,
+      state = "",
+      done = 0.0,
+      file = "",
+    }
+    title = bare(t.title)
+    a = ""
+    if lower(t.artist) != "unknown artist" {
+      set a = bare(t.artist)
+    }
+    for name in [title, trim("{a} {title}")] {
+      for n in (by_name[name] else [] of whole) {
+        if item.match != "have" and (t.seconds == 0 or abs(songs[n].seconds - to_real(t.seconds)) <= 3.0) {
+          other = plain_artist[n]
+          if a == "" or other == "" or a == other or bare(songs[n].title) == trim("{a} {title}") or title == trim("{other} {bare(songs[n].title)}") {
+            set item.match = "maybe"
+            set item.key = songs[n].key
+            set item.picked = false
+            if t.size > 0 {
+              if files.size(music.file(songs[n].id)) == t.size {
+                set item.match = "have"
+              }
+            }
+          }
+        }
+      }
+    }
+    // The same link brought it here before.
+    if t.address != "" {
+      n = by_file[from[t.address] else ""] else -1
+      if n >= 0 {
+        set item.match = "have"
+        set item.key = songs[n].key
+        set item.picked = false
+      }
+    }
+    add item to items
+  }
+  return items
+}
+
+// A field to type in.
+fn input(words: text, hint: text, on_: truth, x: real, y: real, w: real, time: real, l: Look) {
+  color = faint(l.one, 0.5)
+  if on_ {
+    set color = l.one
+  }
+  glass(x, y, w, 42.0, 8.0, color, 0.0, void())
+  t = words
+  while wide(t, 14.0, 0, 0.0) > w - 34.0 and length(t) > 1 {
+    set t = part(t, 1, length(t))
+  }
+  if words == "" {
+    say_fit(hint, x + 14.0, y + 11.0, 14.0, 0, 0.0, w - 28.0, low())
+  }
+  say(t, x + 12.0, y + 11.0, 14.0, 0, 0.0, high())
+  if on_ and time * 1.6 - to_real(floor(time * 1.6)) < 0.6 {
+    canvas.box(x + 13.0 + wide(t, 14.0, 0, 0.0), y + 11.0, 2.0, 20.0, l.one)
+  }
+}
+
+// A large button. It can be filled, empty, or not usable.
+fn big_button(words: text, how: text, x: real, y: real, w: real, color: whole, l: Look) {
+  if how == "full" {
+    glass(x, y, w, 56.0, 14.0, l.one, 18.0, void())
+    cut(x, y, w, 56.0, 14.0)
+    canvas.fill(canvas.linear(x, 0.0, x + w, 0.0, [l.one, l.two]))
+    say_middle(words, x + w / 2.0, y + 18.0, 15.0, 1, 3.0, void())
+  } else if how == "line" {
+    glass(x, y, w, 56.0, 14.0, color, 10.0, faint(panel(), 0.8))
+    say_middle(words, x + w / 2.0, y + 18.0, 15.0, 1, 3.0, color)
+  } else {
+    glass(x, y, w, 56.0, 14.0, faint(low(), 0.4), 0.0, faint(panel(), 0.6))
+    say_middle(words, x + w / 2.0, y + 18.0, 15.0, 1, 3.0, low())
+  }
+}
+
+// A small sign with a frame. Gives how wide it is.
+fn sign(words: text, x: real, y: real, color: whole) -> real {
+  w = wide(words, 10.0, 1, 0.0) + 12.0
+  cut(x + 0.5, y + 0.5, w - 1.0, 17.0, 5.0)
+  canvas.stroke(1.0, color)
+  say(words, x + 6.0, y + 2.0, 10.0, 1, 0.0, color)
+  return w
+}
+
+fn megabytes(size: whole) -> text {
+  tenths = round(to_real(size) / 104857.6)
+  return "{tenths / 10}.{tenths mod 10} MB"
+}
+
+fn chip_middle(words: text, x: real, y: real, on_: truth, l: Look) {
+  chip(words, x - chip_width(words) / 2.0, y, on_, l.one)
+}
+
+// Chips in one row that can be moved sideways. Gives where they can be touched.
+fn chip_strip(names: list of text, lit: whole, what: text, moved_: real, y: real, l: Look) -> list of Zone {
+  zones = [] of Zone
+  x = 16.0 - moved_
+  for i in 0 to length(names) - 1 {
+    w = chip_width(names[i])
+    if x < canvas.width() and x + w > 0.0 {
+      chip(names[i], x, y, i == lit, l.one)
+      add Zone { x = x, y = y - 6.0, w = w, h = 42.0, what = what, n = i } to zones
+    }
+    set x = x + w + 8.0
+  }
+  return zones
+}
+
+fn strip_most(names: list of text, w: real) -> real {
+  total = 24.0
+  for name in names {
+    set total = total + chip_width(name) + 8.0
+  }
+  return max(0.0, total - w)
+}
+
+// A station's logo, or a planet if it has none.
+fn station_art(s: Station, logo: whole, x: real, y: real, size: real, behind: whole, l: Look) {
+  if logo != 0 {
+    canvas.picture(logo, x, y, size, size)
+  } else {
+    planet(x, y, size, size, seed_of(s.id), l)
+  }
+  trim_corners(x, y, size, size, 8.0, behind)
+}
+
+// What is on, or how it goes.
+fn air_line(s: Station, state: text, title: text, playing: truth) -> text {
+  if state == "tuning" {
+    return "Tuning in…"
+  }
+  if state == "off" {
+    return "No signal"
+  }
+  if title != "" {
+    return title
+  }
+  if playing {
+    return "● On air"
+  }
+  return "Radio"
+}
+
 // What closes the sheet that it's in.
 fn own_acts() -> list of text {
   return ["take out", "put in", "menu hide", "many play", "many mix", "many queue", "many heart"]
@@ -4646,15 +6793,15 @@ fn select_name(on_: truth) -> text {
   return "SELECT"
 }
 
-fn self_page(open: truth, singing: truth, uplinking: truth, shown_page: text, tab: whole, in_group: truth) -> text {
+fn self_page(open: truth, singing: truth, tool: text, shown_page: text, tab: whole, in_group: truth) -> text {
   if open and singing {
     return "words"
   }
   if open {
     return "none"
   }
-  if uplinking {
-    return "uplink"
+  if tool != "" {
+    return tool
   }
   if in_group {
     return "group"
@@ -4808,6 +6955,24 @@ fn chip_zones(names: list of text, what: text, numbers: list of whole, x: real, 
 
 fn label(words: text, y: real) {
   say(words, 16.0, y, 11.0, 1, 2.0, low())
+}
+
+// The bars: what is really heard, or something that dances if nobody measures it.
+fn dance(levels: list of real, left: real, y: real, room: real, time: real, live: real, l: Look) {
+  step = (room + 3.0) / 36.0
+  level = 0.06 + 0.94 * live
+  for i in 0 to 35 {
+    k = to_real(i)
+    v = 0.0
+    if length(levels) == 36 {
+      set v = levels[i]
+    } else {
+      set v = (sin((time * 3.1 + k * 0.7) * 57.3) * 0.5 + 0.5) * (sin((time * 1.7 + k * 0.23) * 57.3) * 0.5 + 0.5)
+      set v = v + 0.25 * (sin((time * 7.3 + k * 1.9) * 57.3) * 0.5 + 0.5)
+    }
+    tall = 34.0 * (0.08 + 0.92 * min(1.0, v) * level)
+    canvas.box(left + k * step, y + 34.0 - tall, step - 3.0, tall, canvas.linear(0.0, y, 0.0, y + 34.0, [l.two, l.one]))
+  }
 }
 
 // Something that is on or off.
@@ -5022,7 +7187,51 @@ mission {
   link finder.results -> disc.hits_are
   link web.answered -> finder.answered
   link web.failed -> finder.failed
+  directory = launch Directory
+  link disc.look_for -> directory.find_stations
+  link disc.played_station -> directory.played
+  link disc.add_station -> directory.add_link
+  link directory.stations -> disc.stations_are
+  link directory.added -> disc.station_added
+  link directory.trouble -> disc.station_trouble
+  link web.answered -> directory.answered
+  link web.failed -> directory.failed
+  link clock.rang -> directory.rang
+  link music.tuned -> disc.tuned
+  link music.on_air -> disc.on_air_now
+  link web.answered -> disc.logo_came
+  link web.failed -> disc.no_logo
+  swap = launch Swap
+  link disc.share -> swap.share
+  link disc.allow -> swap.allow
+  link disc.join -> swap.join
+  link disc.fetch_songs -> swap.fetch_songs
+  link disc.quit_swap -> swap.quit
+  link disc.still_here -> swap.taken_are
+  link swap.hosting -> disc.hosting
+  link swap.asked_by -> disc.asked_by
+  link swap.guests -> disc.guests_are
+  link swap.stopped -> disc.swap_stopped
+  link swap.offered -> disc.offered
+  link swap.waiting_ok -> disc.waiting_ok
+  link swap.refused -> disc.swap_stopped
+  link swap.progress -> disc.swap_progress
+  link swap.arrived_file -> disc.swap_file
+  link swap.finished -> disc.swap_done
+  link near.joined -> swap.joined
+  link near.heard -> swap.heard
+  link near.left -> swap.left
+  link near.failed -> swap.failed
+  link near.found -> disc.room_found
+  link clock.rang -> swap.rang
+  link camera.allowed -> disc.may_look
+  link camera.saw -> disc.code_seen
+  link disc.remember -> uplink.remember
+  link disc.tell_origins -> uplink.tell_origins
+  link uplink.origins_are -> disc.origins_are
   canvas.window(412.0, 880.0)
   send disc.begin()
   send uplink.begin()
+  send directory.begin()
+  send swap.begin()
 }

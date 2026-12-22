@@ -1,0 +1,590 @@
+// Radio: stations from three open lists (Radio Browser, SomaFM and Icecast), your own links,
+// and what you know about each. main.peri plays them and draws the page.
+use "lyrics.peri"
+dock clock, files, web
+
+shape Station {
+  id: text
+  name: text
+  address: text
+  // "Radio Browser", "SomaFM", "Icecast" or "Your link".
+  source: text
+  home: text
+  logo: text
+  tags: list of text
+  place: text
+  codec: text
+  kbps: whole
+  votes: whole
+  about: text
+}
+
+// What someone looks for; the source is "" for all of them.
+// Only Radio Browser knows countries, so the others don't look at that.
+shape Band {
+  words: text
+  tag: text
+  country: text
+  source: text
+}
+
+body Directory {
+  band = Band { words = "", tag = "", country = "", source = "" }
+  // Answers have the number of their search, so late ones don't matter.
+  count = 0
+  server = 0
+  tries = 0
+  waiting_for = 0
+  soma = [] of Station
+  ice = [] of Station
+  browser = [] of Station
+  // The list of Icecast is long, so it's read a bit at a time.
+  pieces = [] of text
+  piece = 0
+  ice_state = ""
+  // A link of someone's own that leads to a playlist first.
+  mine = no_station()
+  play_mine = false
+  emits stations(all: list of Station, busy: truth, reached: truth)
+  emits added(what: Station, play: truth)
+  emits trouble(words: text)
+  reached = false
+
+  on begin() {
+    for s in (read list of Station from files.read("radio/somafm.json") else [] of Station) {
+      add s to soma
+    }
+  }
+
+  on find_stations(what: Band) {
+    set band = what
+    set count = count + 1
+    set tries = 0
+    set waiting_for = 0
+    set browser = [] of Station
+    set reached = false
+    if band.source == "" or band.source == "Radio Browser" {
+      set waiting_for = waiting_for + 1
+      send self.ask_browser()
+    }
+    if (band.source == "" and band.country == "" or band.source == "SomaFM") and not fresh("somafm") {
+      set waiting_for = waiting_for + 1
+      web.get("soma {count}", "https://somafm.com/channels.json")
+    }
+    // Only when someone picks it, or when it's here already.
+    if band.source == "Icecast" and ice_state == "" {
+      files.make_folder("radio") else { }
+      if fresh("icecast") and files.exists("radio/icecast.xml") {
+        send self.open_icecast()
+      } else {
+        set ice_state = "coming"
+        web.save("icecast", "https://dir.xiph.org/yp.xml", "radio/icecast.xml")
+      }
+    }
+    send self.tell()
+  }
+
+  on tell() {
+    lists = [] of list of Station
+    if band.source == "" and band.country == "" or band.source == "SomaFM" {
+      add on_band(soma, band) to lists
+    }
+    if band.source == "" or band.source == "Radio Browser" {
+      add browser to lists
+    }
+    if band.source == "" and band.country == "" or band.source == "Icecast" {
+      add on_band(ice, band) to lists
+    }
+    busy = waiting_for > 0 or band.source == "Icecast" and (ice_state == "coming" or ice_state == "reading")
+    emit stations(merged(lists), busy, reached or length(soma) > 0 and band.source != "Radio Browser" or length(ice) > 0)
+  }
+
+  on ask_browser() {
+    hosts = ["de1", "fi1", "de2"]
+    address = "https://{hosts[(server + tries) mod 3]}.api.radio-browser.info/json/stations/search?hidebroken=true&order=votes&reverse=true&limit=80"
+    if trim(band.words) != "" {
+      set address = "{address}&name={web_words(trim(band.words))}"
+    }
+    if band.tag != "" {
+      set address = "{address}&tag={web_words(band.tag)}&tagExact=false"
+    }
+    if band.country != "" {
+      set address = "{address}&countrycode={band.country}"
+    }
+    fetch_words("browser {count}", address)
+  }
+
+  // Radio Browser counts how often a station is played, which keeps its order honest.
+  on played(what: Station) {
+    if starts(what.id, "rb:") {
+      hosts = ["de1", "fi1", "de2"]
+      fetch_words("counted", "https://{hosts[server]}.api.radio-browser.info/json/url/{part(what.id, 3, length(what.id))}")
+    }
+  }
+
+  on answered(name: text, answer: text) {
+    if name == "browser {count}" {
+      set server = (server + tries) mod 3
+      set waiting_for = waiting_for - 1
+      set browser = from_browser(answer)
+      set reached = true
+      send self.tell()
+    } else if starts(name, "soma ") {
+      found = from_soma(answer)
+      if length(found) > 0 {
+        set soma = found
+        files.make_folder("radio") else { }
+        files.save("radio/somafm.json", to_json(soma)) else { }
+        files.save("radio/somafm.day", "{clock.now()}") else { }
+      }
+      if name == "soma {count}" {
+        set waiting_for = waiting_for - 1
+        set reached = true
+        send self.tell()
+      }
+    } else if name == "icecast" {
+      files.save("radio/icecast.day", "{clock.now()}") else { }
+      send self.open_icecast()
+    } else if name == "my link" {
+      found = stream_in(answer)
+      if found.address == "" {
+        emit trouble("There's no stream in that link.")
+      } else {
+        set mine.address = found.address
+        if mine.name == "" {
+          set mine.name = found.name
+        }
+        send self.done_mine()
+      }
+    }
+  }
+
+  on failed(name: text, why: text) {
+    if name == "browser {count}" {
+      set tries = tries + 1
+      if tries < 3 {
+        send self.ask_browser()
+      } else {
+        set waiting_for = waiting_for - 1
+        send self.tell()
+      }
+    } else if name == "soma {count}" {
+      set waiting_for = waiting_for - 1
+      send self.tell()
+    } else if name == "icecast" {
+      set ice_state = ""
+      send self.tell()
+    } else if name == "my link" {
+      emit trouble("That link doesn't answer.")
+    }
+  }
+
+  // ---- the long list ----
+
+  on open_icecast() {
+    words = files.read("radio/icecast.xml") else ""
+    set pieces = split(words, "<entry>")
+    set piece = 1
+    set ice = [] of Station
+    set ice_state = "reading"
+    clock.ring("icecast", 0.02)
+  }
+
+  on rang(name: text) {
+    if name != "icecast" or ice_state != "reading" {
+      return
+    }
+    last = min(length(pieces), piece + 400)
+    while piece < last {
+      s = from_icecast(pieces[piece])
+      if s.address != "" {
+        add s to ice
+      }
+      set piece = piece + 1
+    }
+    if piece < length(pieces) {
+      clock.ring("icecast", 0.02)
+    } else {
+      set ice_state = "read"
+      set pieces = [] of text
+      send self.tell()
+    }
+  }
+
+  // ---- your own ----
+
+  on add_link(name: text, address: text, play: truth) {
+    clean = trim(address)
+    if not is_stream(clean) {
+      emit trouble("That isn't a link. It has to begin with https:// or http://.")
+      return
+    }
+    set mine = no_station()
+    set mine.id = "mine:{clock.now()}"
+    set mine.source = "Your link"
+    set mine.name = trim(name)
+    set mine.address = clean
+    set play_mine = play
+    path = lower(split(split(clean, "?")[0], "#")[0])
+    if ends(path, ".pls") or ends(path, ".m3u") {
+      web.get("my link", clean)
+    } else {
+      send self.done_mine()
+    }
+  }
+
+  on done_mine() {
+    if mine.name == "" {
+      set mine.name = host_of(mine.address)
+    }
+    emit added(mine, play_mine)
+  }
+}
+
+fn no_station() -> Station {
+  return Station {
+    id = "",
+    name = "",
+    address = "",
+    source = "",
+    home = "",
+    logo = "",
+    tags = [] of text,
+    place = "",
+    codec = "",
+    kbps = 0,
+    votes = 0,
+    about = "",
+  }
+}
+
+// Whether a list came less than a day ago.
+fn fresh(name: text) -> truth {
+  came = to_whole(files.read("radio/{name}.day") else "0") else 0
+  return clock.now() - came < 86400000
+}
+
+fn is_stream(address: text) -> truth {
+  t = lower(address)
+  return (starts(t, "https://") and length(t) > 10 or starts(t, "http://") and length(t) > 9) and not has(t, " ")
+}
+
+fn host_of(address: text) -> text {
+  rest = part(address, find(address, "://") + 3, length(address))
+  host = split(split(rest, "/")[0], ":")[0]
+  if starts(host, "www.") {
+    return part(host, 4, length(host))
+  }
+  return host
+}
+
+// The first stream in a .pls or .m3u file, with its title if it has one.
+fn stream_in(words: text) -> Station {
+  s = no_station()
+  title = ""
+  for raw in split(replace(words, "\r", ""), "\n") {
+    l = trim(raw)
+    low_ = lower(l)
+    if starts(low_, "file") and has(l, "=") and s.address == "" {
+      address = trim(part(l, find(l, "=") + 1, length(l)))
+      if is_stream(address) {
+        set s.address = address
+      }
+    } else if starts(low_, "title") and has(l, "=") and s.name == "" {
+      set s.name = trim(part(l, find(l, "=") + 1, length(l)))
+    } else if starts(low_, "#extinf") and has(l, ",") {
+      set title = trim(part(l, find(l, ",") + 1, length(l)))
+    } else if not starts(l, "#") and is_stream(l) and s.address == "" {
+      set s.address = l
+      set s.name = title
+    }
+  }
+  return s
+}
+
+fn from_browser(answer: text) -> list of Station {
+  found = [] of Station
+  for o in list_in(answer) {
+    s = no_station()
+    set s.address = trim(json_text(o, "url_resolved") else "")
+    if s.address == "" {
+      set s.address = trim(json_text(o, "url") else "")
+    }
+    id = json_text(o, "stationuuid") else ""
+    if not is_stream(s.address) or id == "" or (json_whole(o, "lastcheckok") else 1) == 0 {
+      skip
+    }
+    set s.id = "rb:{id}"
+    set s.name = one_line(json_text(o, "name") else "")
+    if s.name == "" {
+      set s.name = host_of(s.address)
+    }
+    set s.source = "Radio Browser"
+    set s.home = trim(json_text(o, "homepage") else "")
+    set s.logo = trim(json_text(o, "favicon") else "")
+    set s.tags = some_tags(split(json_text(o, "tags") else "", ","), 6)
+    state = trim(json_text(o, "state") else "")
+    country = trim(json_text(o, "country") else "")
+    set s.place = country
+    if state != "" and country != "" {
+      set s.place = "{state}, {country}"
+    }
+    set s.codec = upper(trim(json_text(o, "codec") else ""))
+    if s.codec == "UNKNOWN" {
+      set s.codec = ""
+    }
+    set s.kbps = json_whole(o, "bitrate") else 0
+    set s.votes = json_whole(o, "votes") else 0
+    add s to found
+  }
+  return found
+}
+
+fn from_soma(answer: text) -> list of Station {
+  found = [] of Station
+  data = read_json(answer) else {
+    return found
+  }
+  for o in (json_list(data, "channels") else [] of Json) {
+    id = json_text(o, "id") else ""
+    if id == "" or id != web_words(id) {
+      skip
+    }
+    s = no_station()
+    set s.id = "soma:{id}"
+    set s.name = "SomaFM {json_text(o, "title") else id}"
+    set s.address = "https://ice1.somafm.com/{id}-128-mp3"
+    set s.source = "SomaFM"
+    set s.home = "https://somafm.com/{id}/"
+    set s.logo = json_text(o, "largeimage") else ""
+    if s.logo == "" {
+      set s.logo = json_text(o, "image") else ""
+    }
+    set s.tags = some_tags(split(json_text(o, "genre") else "", "|"), 6)
+    set s.place = "United States"
+    set s.codec = "MP3"
+    set s.kbps = 128
+    set s.votes = to_whole(json_text(o, "listeners") else "0") else 0
+    set s.about = json_text(o, "description") else ""
+    add s to found
+  }
+  return found
+}
+
+fn from_icecast(words: text) -> Station {
+  s = no_station()
+  address = inside(words, "listen_url")
+  kind = lower(inside(words, "server_type"))
+  if not is_stream(address) or starts(kind, "video") or has(kind, "theora") {
+    return s
+  }
+  set s.address = address
+  set s.id = "ice:{same_place(address)}"
+  set s.name = one_line(inside(words, "server_name"))
+  if s.name == "" {
+    set s.name = host_of(address)
+  }
+  set s.source = "Icecast"
+  set s.tags = some_tags(split(lower(replace(inside(words, "genre"), ",", " ")), " "), 5)
+  if has(kind, "mpeg") {
+    set s.codec = "MP3"
+  } else if has(kind, "aac") {
+    set s.codec = "AAC"
+  } else if has(kind, "ogg") or has(kind, "opus") {
+    set s.codec = "OGG"
+  }
+  set s.kbps = to_whole(inside(words, "bitrate")) else 0
+  return s
+}
+
+// What is between <name> and </name>.
+fn inside(words: text, name: text) -> text {
+  from = find(words, "<{name}>")
+  until = find(words, "</{name}>")
+  if from < 0 or until < from {
+    return ""
+  }
+  begin = from + length(name) + 2
+  t = trim(part(words, begin, until - begin))
+  if has(t, "&") {
+    for pair in [
+      ["&lt;", "<"],
+      ["&gt;", ">"],
+      ["&quot;", "\""],
+      ["&apos;", "'"],
+      ["&#39;", "'"],
+      ["&amp;", "&"],
+    ] {
+      set t = replace(t, pair[0], pair[1])
+    }
+  }
+  return t
+}
+
+fn one_line(words: text) -> text {
+  return trim(replace(replace(replace(words, "\n", " "), "\r", " "), "\t", " "))
+}
+
+fn some_tags(all: list of text, most: whole) -> list of text {
+  found = [] of text
+  for t in all {
+    clean = trim(t)
+    if length(clean) > 1 and length(found) < most and not has(found, clean) {
+      add clean to found
+    }
+  }
+  return found
+}
+
+// The same stream has the same place, whatever comes before or after it.
+fn same_place(address: text) -> text {
+  t = lower(trim(address))
+  set t = part(t, find(t, "://") + 3, length(t))
+  set t = split(split(t, "?")[0], "#")[0]
+  while ends(t, "/") or ends(t, ";") {
+    set t = part(t, 0, length(t) - 1)
+  }
+  set t = replace(replace(t, ":80/", "/"), ":443/", "/")
+  if starts(t, "www.") {
+    set t = part(t, 4, length(t))
+  }
+  return t
+}
+
+fn merged(lists: list of list of Station) -> list of Station {
+  seen_ = table of text to truth
+  all = [] of Station
+  for list_ in lists {
+    for s in list_ {
+      k = same_place(s.address)
+      if not has(seen_, k) {
+        set seen_[k] = true
+        add s to all
+      }
+    }
+  }
+  return all
+}
+
+// The lists that can't search by themselves: at most 80, those with the most listeners first.
+fn on_band(all: list of Station, band: Band) -> list of Station {
+  q = lower(trim(band.words))
+  numbers = [] of whole
+  for i in 0 to length(all) - 1 {
+    s = all[i]
+    fits = q == "" or has(lower(s.name), q) or tagged(s, q)
+    if fits and (band.tag == "" or tagged(s, band.tag)) {
+      add min(1000000, s.votes) * 100000 + (99999 - i) to numbers
+    }
+  }
+  sorted = sort(numbers)
+  found = [] of Station
+  for i in 1 to min(80, length(sorted)) {
+    add all[99999 - sorted[length(sorted) - i] mod 100000] to found
+  }
+  return found
+}
+
+fn tagged(s: Station, q: text) -> truth {
+  for t in s.tags {
+    if has(lower(t), q) {
+      return true
+    }
+  }
+  return false
+}
+
+// "jazz, lounge · Canada · MP3 128k"
+fn about_station(s: Station) -> text {
+  bits = [] of text
+  if length(s.tags) > 1 {
+    add "{s.tags[0]}, {s.tags[1]}" to bits
+  } else if length(s.tags) == 1 {
+    add s.tags[0] to bits
+  }
+  if s.place != "" {
+    add s.place to bits
+  }
+  quality = s.codec
+  if s.kbps > 0 {
+    set quality = trim("{quality} {s.kbps}k")
+  }
+  if quality != "" {
+    add quality to bits
+  }
+  if length(bits) == 0 {
+    return s.source
+  }
+  return join(bits, " · ")
+}
+
+fn genres() -> list of text {
+  return [
+    "pop",
+    "rock",
+    "news",
+    "jazz",
+    "classical",
+    "dance",
+    "electronic",
+    "country",
+    "hip hop",
+    "talk",
+    "ambient",
+    "oldies",
+    "80s",
+    "lofi",
+    "metal",
+    "anime",
+    "chillout",
+    "house",
+    "techno",
+    "trance",
+    "reggae",
+    "blues",
+    "indie",
+    "soul",
+  ]
+}
+
+// Countries to choose from: their code and their name.
+fn countries() -> list of text {
+  return [
+    "CA Canada",
+    "US United States",
+    "GB United Kingdom",
+    "IE Ireland",
+    "AU Australia",
+    "NZ New Zealand",
+    "JP Japan",
+    "KR South Korea",
+    "DE Germany",
+    "AT Austria",
+    "CH Switzerland",
+    "FR France",
+    "BE Belgium",
+    "NL Netherlands",
+    "ES Spain",
+    "PT Portugal",
+    "IT Italy",
+    "GR Greece",
+    "PL Poland",
+    "CZ Czechia",
+    "HU Hungary",
+    "RO Romania",
+    "UA Ukraine",
+    "SE Sweden",
+    "NO Norway",
+    "DK Denmark",
+    "FI Finland",
+    "TR Turkey",
+    "IN India",
+    "PH Philippines",
+    "MX Mexico",
+    "BR Brazil",
+    "AR Argentina",
+    "CO Colombia",
+    "CL Chile",
+    "ZA South Africa",
+  ]
+}

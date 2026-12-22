@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.4.0
+
+### Added
+- Radio: stations from Radio Browser, SomaFM and Icecast, by name, genre and country, with their pictures and what's on.
+  Keep favourites, add stream links of your own, and find the last ones again
+- Swap: give a playlist and its songs to another device with Stellar Disc S, without the internet. Scan a QR code or type
+  the code; the one who shares has to allow it. You see first what is new, what you may have and what you have, and it
+  goes on after a broken connection
+- Share a playlist as a list of links, as text or a QR code, and get such a list with Uplink. The original understands it
+- Save a playlist as an `.m3u` file
+
+### Removed
+- Nothing
+
+### Changed
+- The buttons on the front page slide sideways, because there are four now
+- A song with the same file name as another one gets a name of its own
+- Needs Perigree v0.28.0
+
 ## v0.3.0
 
 ### Added

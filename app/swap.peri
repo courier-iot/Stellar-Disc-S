@@ -1,0 +1,571 @@
+// Swap: playlists from one device to another, on the same Wi-Fi with nothing in between, or
+// as a list of links over any distance. The body here talks to the other device;
+// main.peri compares with the library and draws it all.
+//
+// The one who receives asks for each part of each file, so nothing piles up, and a line that
+// broke goes on where it was. All of it is locked with the code by the near dock. What they say:
+//   hello <id>                       the guest, right away
+//   no                               the host: not allowed
+//   list <Offer as JSON>             the host, once someone allowed it
+//   want <song> <from>               the guest
+//   part <song> <from> <size> <data> the host; size is that of the whole file, or -1
+//   bye                              the guest is done
+use "radio.peri"
+use "uplink.peri"
+dock clock, dice, files, music, near, phone
+
+shape Track {
+  title: text
+  artist: text
+  album: text
+  seconds: whole
+  size: whole
+  file: text
+  // Where it came from, if Uplink got it.
+  address: text
+}
+
+shape Offer {
+  name: text
+  tracks: list of Track
+}
+
+// What a QR code or a list of links says.
+shape Invite {
+  code: text
+  address: text
+  name: text
+}
+
+shape Asking {
+  who: text
+  id: text
+}
+
+body Swap {
+  // "", "host" or "guest".
+  role = ""
+  me = ""
+  code_ = ""
+  offer = Offer { name = "", tracks = [] of Track }
+  sources = [] of whole
+  // Who may have it, and who waits for an answer.
+  friends = table of text to text
+  allowed_ = [] of text
+  asking = [] of Asking
+  sent = 0
+  busy_at = 0
+  // As a guest.
+  invite = Invite { code = "", address = "", name = "" }
+  my_id = ""
+  linked = false
+  tries = 0
+  wanted = [] of whole
+  turn_ = 0
+  got = 0
+  // The names of files that are in our folder already, in small letters.
+  taken = table of text to truth
+  emits hosting(code: text, address: text)
+  emits asked_by(all: list of Asking)
+  emits guests(count: whole, sent: whole)
+  emits stopped(why: text)
+  emits offered(what: Offer)
+  emits waiting_ok()
+  emits refused(why: text)
+  emits progress(song: whole, part_: real)
+  emits arrived_file(song: whole, file: text)
+  emits finished()
+
+  on begin() {
+    set me = trim(files.read("callsign.txt") else "")
+    if me == "" {
+      names = [
+        "Comet",
+        "Nova",
+        "Pulsar",
+        "Quasar",
+        "Nebula",
+        "Aurora",
+        "Meteor",
+        "Saturn",
+        "Vega",
+        "Orion",
+        "Lyra",
+        "Sirius",
+      ]
+      set me = "{names[dice.roll(0, 11)]} {dice.roll(10, 99)}"
+      files.save("callsign.txt", me) else { }
+    }
+    send self.sweep()
+  }
+
+  on taken_are(names: table of text to truth) {
+    set taken = table of text to truth
+    for name in keys(names) {
+      set taken[lower(name)] = true
+    }
+  }
+
+  // Remove copies that nobody needs any more.
+  on sweep() {
+    for f in (files.list("swap") else [] of text) {
+      files.remove("swap/{f}") else { }
+    }
+  }
+
+  // ---- giving ----
+
+  on share(what: Offer, songs: list of whole) {
+    send self.quit()
+    send self.open_room(what, songs)
+  }
+
+  on open_room(what: Offer, songs: list of whole) {
+    files.make_folder("swap") else { }
+    set role = "host"
+    set offer = what
+    set sources = songs
+    set friends = table of text to text
+    set allowed_ = [] of text
+    set asking = [] of Asking
+    set sent = 0
+    set busy_at = clock.now()
+    set code_ = near.code()
+    near.host(me, code_)
+    phone.stay_awake(true)
+    emit hosting(code_, near.address())
+    clock.ring("swap idle", 30.0)
+  }
+
+  on allow(id: text, yes: truth) {
+    left = [] of Asking
+    for a in asking {
+      if a.id == id {
+        if yes {
+          add id to allowed_
+          near.tell(a.who, "list {to_json(offer)}")
+          phone.work("Swap is sending")
+        } else {
+          near.tell(a.who, "no")
+        }
+      } else {
+        add a to left
+      }
+    }
+    set asking = left
+    emit asked_by(asking)
+    send self.count()
+  }
+
+  on count() {
+    here = 0
+    for who in keys(friends) {
+      if has(allowed_, friends[who]) {
+        set here = here + 1
+      }
+    }
+    emit guests(here, sent)
+  }
+
+  on rang(name: text) {
+    if name == "swap idle" and role == "host" {
+      // Nobody came by for ten minutes.
+      if clock.now() - busy_at > 600000 {
+        send self.quit()
+        emit stopped("Sharing switched itself off after 10 minutes with nothing to do.")
+      } else {
+        clock.ring("swap idle", 30.0)
+      }
+    } else if name == "swap again" and role == "guest" and not linked {
+      near.join(invite.address, me, invite.code)
+    } else if name == "swap slow" and role == "guest" and linked and turn_ < length(wanted) {
+      // No answer for a while: ask once more.
+      send self.ask_part()
+    }
+  }
+
+  // ---- taking ----
+
+  on join(what: Invite) {
+    send self.quit()
+    send self.go_in(what)
+  }
+
+  on go_in(what: Invite) {
+    files.make_folder("swap") else { }
+    set role = "guest"
+    set invite = what
+    set my_id = near.code()
+    set linked = false
+    set tries = 0
+    set wanted = [] of whole
+    phone.stay_awake(true)
+    near.join(what.address, me, what.code)
+  }
+
+  on fetch_songs(which: list of whole) {
+    set wanted = which
+    set turn_ = 0
+    set got = 0
+    set tries = 0
+    phone.work("Swap is receiving")
+    send self.ask_part()
+  }
+
+  on ask_part() {
+    if turn_ >= length(wanted) {
+      near.say("bye")
+      send self.quit()
+      emit finished()
+      return
+    }
+    n = wanted[turn_]
+    if got == 0 {
+      files.remove("swap/in") else { }
+    }
+    near.say("want {n} {got}")
+    clock.ring("swap slow", 12.0)
+  }
+
+  on take_part(n: whole, from: whole, size: whole, data: text) {
+    if role != "guest" or turn_ >= length(wanted) {
+      return
+    }
+    if n != wanted[turn_] or from != got {
+      return
+    }
+    set tries = 0
+    bad = size < 1 or size > 4000000000
+    if not bad {
+      count = files.add_base64("swap/in", data) else -1
+      if count < 1 {
+        set bad = true
+      } else {
+        set got = got + count
+      }
+    }
+    if bad {
+      emit arrived_file(n, "")
+      set turn_ = turn_ + 1
+      set got = 0
+    } else if got >= size {
+      file = free_name(safe_file(offer.tracks[n]), taken)
+      well = files.size("swap/in") == size and file != ""
+      if well {
+        set well = music.keep("swap/in", file)
+      }
+      if well {
+        set taken[lower(file)] = true
+        emit arrived_file(n, file)
+      } else {
+        emit arrived_file(n, "")
+      }
+      files.remove("swap/in") else { }
+      set turn_ = turn_ + 1
+      set got = 0
+    } else {
+      emit progress(n, to_real(got) / to_real(size))
+    }
+    send self.ask_part()
+  }
+
+  // ---- both ----
+
+  on quit() {
+    if role != "" {
+      set role = ""
+      near.leave()
+      phone.rest()
+      phone.stay_awake(false)
+      clock.forget("swap idle")
+      clock.forget("swap again")
+      clock.forget("swap slow")
+      set linked = false
+      send self.sweep()
+    }
+  }
+
+  on joined(who: text) {
+    if role == "guest" {
+      set linked = true
+      near.say("hello {my_id}")
+      if length(offer.tracks) == 0 or length(wanted) == 0 {
+        emit waiting_ok()
+      }
+    }
+  }
+
+  on heard(who: text, words: text) {
+    if role == "host" {
+      set busy_at = clock.now()
+      send self.heard_guest(who, words)
+    } else if role == "guest" {
+      if starts(words, "part ") {
+        bits = split(words, " ")
+        if length(bits) == 5 {
+          send self.take_part(to_whole(bits[1]) else -1, to_whole(bits[2]) else -1, to_whole(bits[3]) else -1, bits[4])
+        }
+      } else if starts(words, "list ") {
+        fresh_ = read Offer from part(words, 5, length(words)) else Offer { name = "", tracks = [] of Track }
+        if length(wanted) > 0 and turn_ < length(wanted) {
+          // Back after the line broke: go on.
+          send self.ask_part()
+        } else if length(fresh_.tracks) == 0 {
+          send self.quit()
+          emit refused("The other side sent something I can't read. Is it the newest version there?")
+        } else {
+          set offer = fresh_
+          emit offered(offer)
+        }
+      } else if words == "no" {
+        send self.quit()
+        emit refused("The other side tapped Deny.")
+      }
+    }
+  }
+
+  on heard_guest(who: text, words: text) {
+    if starts(words, "hello ") {
+      id = part(words, 6, length(words))
+      set friends[who] = id
+      if has(allowed_, id) {
+        near.tell(who, "list {to_json(offer)}")
+        send self.count()
+      } else if length(asking) < 4 {
+        add Asking { who = who, id = id } to asking
+        emit asked_by(asking)
+      }
+      return
+    }
+    if not has(allowed_, friends[who] else "") {
+      return
+    }
+    if starts(words, "want ") {
+      bits = split(words, " ")
+      n = to_whole(bits[1] else "") else -1
+      from = to_whole(bits[2] else "") else -1
+      if n < 0 or n >= length(sources) or from < 0 {
+        return
+      }
+      copy = "swap/out {n}"
+      if not files.exists(copy) {
+        if not music.copy(sources[n], copy) {
+          files.remove(copy) else { }
+          near.tell(who, "part {n} {from} -1 -")
+          return
+        }
+      }
+      size = files.size(copy)
+      data = files.part(copy, from, 393216) else ""
+      if size < 1 or data == "" {
+        near.tell(who, "part {n} {from} -1 -")
+      } else {
+        near.tell(who, "part {n} {from} {size} {data}")
+      }
+      if from + 393216 >= size {
+        files.remove(copy) else { }
+        set sent = sent + 1
+        send self.count()
+      }
+    }
+  }
+
+  on left(who: text) {
+    if role == "host" {
+      still = [] of Asking
+      for a in asking {
+        if a.who != who {
+          add a to still
+        }
+      }
+      set asking = still
+      if has(friends, who) {
+        remove friends[who]
+      }
+      emit asked_by(asking)
+      send self.count()
+    } else if role == "guest" {
+      set linked = false
+      send self.lost("The other side is gone. Is its share screen still open?")
+    }
+  }
+
+  on failed(why: text) {
+    if role == "guest" {
+      set linked = false
+      send self.lost("I can't reach the other device: {why}.")
+    } else if role == "host" {
+      send self.quit()
+      emit stopped("I can't share right now: {why}.")
+    }
+  }
+
+  // Try again a few times while files are on their way; before that, say so at once.
+  on lost(why: text) {
+    set tries = tries + 1
+    if turn_ < length(wanted) and tries < 6 {
+      clock.ring("swap again", 2.0)
+    } else {
+      send self.quit()
+      emit refused(why)
+    }
+  }
+}
+
+// ---- codes and lists ----
+
+fn invite_text(i: Invite) -> text {
+  return "SDS1|{i.code}|{i.address}|{web_words(i.name)}"
+}
+
+fn read_invite(words: text) -> Invite {
+  bits = split(trim(words), "|")
+  if length(bits) != 4 or bits[0] != "SDS1" {
+    return Invite { code = "", address = "", name = "" }
+  }
+  return Invite { code = bits[1], address = bits[2], name = from_web(bits[3]) }
+}
+
+// The other way around from web_words. Letters that aren't plain come as their bytes.
+fn from_web(words: text) -> text {
+  result = ""
+  bytes = [] of whole
+  i = 0
+  while i < length(words) {
+    l = part(words, i, 1)
+    if l == "%" and i + 2 < length(words) {
+      signs = "0123456789ABCDEF"
+      add find(signs, upper(part(words, i + 1, 1))) * 16 + find(signs, upper(part(words, i + 2, 1))) to bytes
+      set i = i + 3
+      b = bytes[0]
+      need = 1
+      if b >= 240 {
+        set need = 4
+      } else if b >= 224 {
+        set need = 3
+      } else if b >= 192 {
+        set need = 2
+      }
+      if length(bytes) == need {
+        c = b
+        if need == 2 {
+          set c = b mod 32
+        } else if need == 3 {
+          set c = b mod 16
+        } else if need == 4 {
+          set c = b mod 8
+        }
+        for k in 1 to need - 1 {
+          set c = c * 64 + bytes[k] mod 64
+        }
+        if c >= 32 {
+          set result = "{result}{letter(c)}"
+        }
+        set bytes = [] of whole
+      }
+    } else {
+      set result = "{result}{l}"
+      set i = i + 1
+    }
+  }
+  return result
+}
+
+// A list of links that people can read too, the same as in Stellar Disc.
+fn links_text(name: text, tracks: list of Track) -> text {
+  lines = ["Stellar Disc playlist: {name}"]
+  for t in tracks {
+    if t.address != "" {
+      artist = ""
+      if t.artist != "Unknown artist" and t.artist != "" {
+        set artist = " — {t.artist}"
+      }
+      add "{replace(t.title, "|", "/")}{artist} | {t.address}" to lines
+    }
+  }
+  return join(lines, "\n")
+}
+
+fn is_links(words: text) -> truth {
+  return has(words, "Stellar Disc playlist:") or length(split(words, "https://")) > 2
+}
+
+fn read_links(words: text) -> Offer {
+  offer = Offer { name = "Shared links", tracks = [] of Track }
+  known_ = table of text to truth
+  for raw in split(replace(words, "\r", ""), "\n") {
+    l = trim(raw)
+    if starts(l, "Stellar Disc playlist:") {
+      name = trim(part(l, 22, length(l)))
+      if name != "" {
+        set offer.name = name
+      }
+      skip
+    }
+    address = link_in(l)
+    if address == "" or has(known_, address) {
+      skip
+    }
+    set known_[address] = true
+    about = trim(part(l, 0, max(0, find(l, address))))
+    if ends(about, "|") {
+      set about = trim(part(about, 0, length(about) - 1))
+    }
+    bits = split(about, " — ")
+    title = trim(bits[0])
+    artist = ""
+    if length(bits) > 1 {
+      set artist = trim(bits[1])
+    }
+    if title == "" {
+      set title = address
+    }
+    add Track {
+      title = title,
+      artist = artist,
+      album = "",
+      seconds = 0,
+      size = 0,
+      file = "",
+      address = address,
+    } to offer.tracks
+  }
+  return offer
+}
+
+// A name for a file that came from someone else: only its last part, only for music, and
+// without anything that means something in a path.
+fn safe_file(t: Track) -> text {
+  bits = split(replace(t.file, "\\", "/"), "/")
+  name = ""
+  for l in letters(bits[length(bits) - 1]) {
+    if code(l) >= 32 and not has("/\\:*?\"<>|", l) {
+      set name = "{name}{l}"
+    }
+  }
+  while starts(name, ".") {
+    set name = part(name, 1, length(name))
+  }
+  for e in [
+    ".mp3",
+    ".m4a",
+    ".aac",
+    ".flac",
+    ".wav",
+    ".ogg",
+    ".oga",
+    ".opus",
+    ".mka",
+    ".wma",
+    ".aiff",
+    ".alac",
+  ] {
+    if ends(lower(name), e) and length(name) > length(e) {
+      if length(name) > 120 {
+        return "{part(name, 0, 120 - length(e))}{e}"
+      }
+      return name
+    }
+  }
+  return ""
+}

@@ -37,6 +37,8 @@ shape Cargo {
   known: list of text
   target: text
   play: truth
+  // Where the order matters: files with a "+" in front and keys with a "=".
+  order: list of text
 }
 
 // Where a file came from, so that it isn't sent again.
@@ -64,6 +66,8 @@ body Uplink {
   skipped = 0
   problem = ""
   origins = [] of Origin
+  // The names of files that are in our folder already, in small letters.
+  taken = table of text to truth
   told = 0
   asked_ = ""
   emits jobs_are(all: list of Job)
@@ -71,6 +75,7 @@ body Uplink {
   emits met(site_key: text, title: text, artist: text, seconds: whole)
   emits arrived(what: Cargo)
   emits say_(words: text)
+  emits origins_are(all: list of Origin)
 
   on begin() {
     set origins = read list of Origin from files.read("origins.json") else [] of Origin
@@ -279,7 +284,7 @@ body Uplink {
           send self.tidy()
           // What came before that stays.
           if length(cargo) > 0 {
-            emit arrived(Cargo { files = cargo, known = known, target = jobs[i].wish.target, play = false })
+            emit arrived(Cargo { files = cargo, known = known, target = jobs[i].wish.target, play = false, order = [] of text })
           }
           set now = -1
         }
@@ -344,7 +349,9 @@ body Uplink {
       // Only files that are still there count, so that a deleted song can come again.
       lines = [] of text
       for o in origins {
-        add o.key to lines
+        if o.key != "" {
+          add o.key to lines
+        }
       }
       files.save("portals/uplink/archive.txt", "{join(lines, "\n")}\n") else { }
       add "--download-archive" to values
@@ -362,8 +369,23 @@ body Uplink {
     send self.start_tool("uplink", values)
   }
 
+  // A file that Swap got, with a link to where it once came from.
+  on remember(file: text, address: text) {
+    add Origin { file = file, key = "", address = address } to origins
+    files.save("origins.json", to_json(origins)) else { }
+  }
+
+  // The links are for sharing lists.
+  on tell_origins() {
+    emit origins_are(origins)
+  }
+
   // Which files are still in the library; the others are forgotten.
   on still_here(names: table of text to truth) {
+    set taken = table of text to truth
+    for name in keys(names) {
+      set taken[lower(name)] = true
+    }
     left = [] of Origin
     for o in origins {
       if has(names, o.file) {
@@ -481,7 +503,9 @@ body Uplink {
       files.remove(here) else { }
       return
     }
+    set file = free_name(file, taken)
     if music.keep(here, file) {
+      set taken[lower(file)] = true
       add file to cargo
       add Origin { file = file, key = key, address = address } to origins
       files.save("origins.json", to_json(origins)) else { }
@@ -547,7 +571,7 @@ body Uplink {
         set jobs[now].detail = problem
       }
     }
-    emit arrived(Cargo { files = cargo, known = known, target = w.target, play = w.play })
+    emit arrived(Cargo { files = cargo, known = known, target = w.target, play = w.play, order = [] of text })
     set now = -1
     send self.tidy()
     send self.save()
@@ -561,6 +585,21 @@ body Uplink {
       files.remove("portals/uplink/done/{file}") else { }
     }
   }
+}
+
+// A name that isn't taken yet: "x.mp3", "x (2).mp3" and so on.
+fn free_name(file: text, taken: table of text to truth) -> text {
+  if not has(taken, lower(file)) {
+    return file
+  }
+  bits = split(file, ".")
+  e = ".{bits[length(bits) - 1]}"
+  start = part(file, 0, length(file) - length(e))
+  n = 2
+  while has(taken, lower("{start} ({n}){e}")) {
+    set n = n + 1
+  }
+  return "{start} ({n}){e}"
 }
 
 fn active(state: text) -> truth {
@@ -630,6 +669,10 @@ fn cookie_file(cookies: text) -> text {
 
 // The first link in a text, or "".
 fn link_in(words: text) -> text {
+  // Not a link but a search: the first song that YouTube finds.
+  if starts(trim(words), "ytsearch1:") and length(trim(words)) > 11 {
+    return trim(words)
+  }
   for word in split(replace(replace(words, "\n", " "), "\r", " "), " ") {
     clean = trim(word)
     if starts(lower(clean), "https://") or starts(lower(clean), "http://") {
