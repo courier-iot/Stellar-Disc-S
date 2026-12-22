@@ -269,6 +269,16 @@ fn is_stream(address: text) -> truth {
   return (starts(t, "https://") and length(t) > 10 or starts(t, "http://") and length(t) > 9) and not has(t, " ")
 }
 
+// Some stations tell the list an address that only works in their own house.
+fn at_home(host: text) -> truth {
+  for t in ["localhost", "127.", "10.", "192.168.", "0.0.0.0", "["] {
+    if starts(lower(host), t) {
+      return true
+    }
+  }
+  return ends(host, ".local") or not has(host, ".")
+}
+
 fn host_of(address: text) -> text {
   rest = part(address, find(address, "://") + 3, length(address))
   host = split(split(rest, "/")[0], ":")[0]
@@ -375,7 +385,7 @@ fn from_icecast(words: text) -> Station {
   s = no_station()
   address = inside(words, "listen_url")
   kind = lower(inside(words, "server_type"))
-  if not is_stream(address) or starts(kind, "video") or has(kind, "theora") {
+  if not is_stream(address) or starts(kind, "video") or has(kind, "theora") or at_home(host_of(address)) {
     return s
   }
   set s.address = address
@@ -470,11 +480,21 @@ fn merged(lists: list of list of Station) -> list of Station {
 fn on_band(all: list of Station, band: Band) -> list of Station {
   q = lower(trim(band.words))
   numbers = [] of whole
+  day = clock.now() / 86400000
+  hosts = table of text to whole
   for i in 0 to length(all) - 1 {
     s = all[i]
     fits = q == "" or has(lower(s.name), q) or tagged(s, q)
     if fits and (band.tag == "" or tagged(s, band.tag)) {
-      add min(1000000, s.votes) * 100000 + (99999 - i) to numbers
+      liked = s.votes
+      if s.source == "Icecast" {
+        // Nobody votes there, and one provider often has hundreds in a row. So show some of
+        // each, and others every day.
+        host = host_of(s.address)
+        set hosts[host] = (hosts[host] else 0) + 1
+        set liked = max(0, 900 - hosts[host] * 100) + (i * 37 + day * 13) mod 97
+      }
+      add min(1000000, liked) * 100000 + (99999 - i) to numbers
     }
   }
   sorted = sort(numbers)

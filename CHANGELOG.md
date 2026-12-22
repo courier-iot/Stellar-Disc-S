@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.5.1
+
+### Added
+- If the phone closes the app by itself, the app says why when you open it again. The settings can copy it
+
+### Removed
+- Nothing
+
+### Changed
+- A radio station that can't be reached says so, and why, instead of tuning in for good. Slow ones get a minute and more
+- Stations with an old `http` address are tried with `https` too
+- The list of Icecast shows stations of many providers, and others every day
+- Tapping another station while one is still tuning in doesn't hold up the app anymore
+- Needs Perigree v0.30.0
+
 ## v0.5.0
 
 ### Added

@@ -228,6 +228,12 @@ body Disc {
   air = no_station()
   air_title = ""
   air_state = ""
+  // Why a station can't be heard, and whether its other kind of address was tried.
+  air_why = ""
+  air_again = false
+  // When this station was picked, and why the phone closed the app last time, if it did.
+  air_from = 0
+  closed_why = ""
   air_list = [] of Station
   // The picture of the station that's on, once it is there.
   air_art = 0
@@ -395,6 +401,12 @@ body Disc {
       send self.load()
       send self.restore()
     }
+    set closed_why = phone.last_end()
+    if closed_why != "" and closed_why != (files.read("closed.txt") else "") {
+      set news = "Closed last time: {closed_why}"
+      set news_left = 6.0
+    }
+    files.save("closed.txt", closed_why) else { }
     send self.face_changed()
   }
 
@@ -745,6 +757,9 @@ body Disc {
     set air = s
     set air_title = ""
     set air_state = "tuning"
+    set air_why = ""
+    set air_again = false
+    set air_from = clock.now()
     if air_art != 0 {
       canvas.forget(air_art)
       set air_art = 0
@@ -795,11 +810,21 @@ body Disc {
         remove bad_stations[air.id]
         keep("radio_bad.json", to_json(bad_stations))
       }
+    } else if starts(lower(air.address), "http://") and not air_again {
+      // Many stations on Icecast's list have moved to https, but the list doesn't know.
+      set air_again = true
+      set air_why = why
+      music.radio("https{part(air.address, 4, length(air.address))}")
+      music.label(air.name, "Radio")
+      send self.buttons()
     } else {
       set air_state = "off"
+      if air_why == "" {
+        set air_why = why
+      }
       set bad_stations[air.id] = (bad_stations[air.id] else 0) + 1
       keep("radio_bad.json", to_json(bad_stations))
-      set news = "{air.name} can't be reached"
+      set news = "{air.name}: {air_why}"
       set news_left = 3.0
     }
   }
@@ -2614,6 +2639,11 @@ body Disc {
       if not has(folds, "EQUALIZER") {
         set folds["EQUALIZER"] = true
       }
+      return
+    } else if what == "closed" {
+      phone.copy("Stellar Disc S {trim(files.packed("version.txt") else "")}: {closed_why}")
+      set news = "Copied: {closed_why}"
+      set news_left = 5.0
       return
     } else if what == "fx on" {
       set rack.on_ = not rack.on_
@@ -5381,7 +5411,7 @@ body Disc {
     glass(12.0, y, wide_, 66.0, 14.0, l.one, 14.0, faint(panel(), 0.94))
     canvas.box(26.0, y, wide_ - 14.0, 2.0, faint(l.one, 0.2 + 0.4 * live))
     station_art(air, logos[air.id] else 0, 22.0, y + 12.0, 44.0, panel(), l)
-    line_ = air_line(air, air_state, air_title, playing)
+    line_ = air_line(air, air_state, air_why, air_title, playing, clock.now() - air_from > 8000)
     say_fit(air.name, 78.0, y + 13.0, 14.0, 3, 0.3, wide_ - 174.0, high())
     say_fit(line_, 78.0, y + 35.0, 12.0, 2, 0.4, wide_ - 174.0, low())
     what = "play_arrow"
@@ -6533,6 +6563,9 @@ body Disc {
       if length(hidden_folders) > 0 {
         set tall = 548.0
       }
+      if closed_why != "" {
+        set tall = tall + 44.0
+      }
     } else if sheet == "match" {
       set tall = min(h - 60.0, 620.0)
     } else if sheet == "station" {
@@ -7058,6 +7091,19 @@ body Disc {
         } to making
         set cy = cy + 44.0
       }
+      if closed_why != "" {
+        t = "COPY WHY IT CLOSED"
+        chip(t, left + 20.0, cy + 44.0, false, l.two)
+        add Zone {
+          x = left + 20.0,
+          y = cy + 40.0,
+          w = chip_width(t),
+          h = 38.0,
+          what = "closed",
+          n = 0,
+        } to making
+        set cy = cy + 44.0
+      }
       say("STELLAR DISC S {trim(files.packed("version.txt") else "")}", left + 20.0, cy + 52.0, 11.0, 0, 2.0, low())
       say_fit("Made in Perigree. Stellar Disc goes on as it is.", left + 20.0, cy + 72.0, 12.0, 2, 0.4, w - 40.0, low())
     }
@@ -7292,11 +7338,17 @@ fn station_art(s: Station, logo: whole, x: real, y: real, size: real, behind: wh
 }
 
 // What is on, or how it goes.
-fn air_line(s: Station, state: text, title: text, playing: truth) -> text {
+fn air_line(s: Station, state: text, why: text, title: text, playing: truth, slow: truth) -> text {
+  if state == "tuning" and slow {
+    return "Still tuning in, some need a minute…"
+  }
   if state == "tuning" {
     return "Tuning in…"
   }
   if state == "off" {
+    if why != "" {
+      return "No signal: {why}"
+    }
     return "No signal"
   }
   if title != "" {
