@@ -7340,7 +7340,7 @@ fn station_art(s: Station, logo: whole, x: real, y: real, size: real, behind: wh
 // What is on, or how it goes.
 fn air_line(s: Station, state: text, why: text, title: text, playing: truth, slow: truth) -> text {
   if state == "tuning" and slow {
-    return "Still tuning in, some need a minute…"
+    return "Still tuning in, this one is slow…"
   }
   if state == "tuning" {
     return "Tuning in…"

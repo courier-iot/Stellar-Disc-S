@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.5.2
+
+### Added
+- AAC radio stations play
+
+### Removed
+- Nothing
+
+### Changed
+- MP3 stations that took a minute to begin should begin within several seconds
+- If a station hangs up, it's tuned in again by itself
+- A station that refuses you shows the code it answered with
+- Needs Perigree v0.31.0
+
 ## v0.5.1
 
 ### Added

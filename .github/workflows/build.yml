@@ -17,7 +17,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       # Always this Perigree, so that a newer one can't change anything here by surprise.
-      PERIGREE: v0.30.0
+      PERIGREE: v0.31.0
     steps:
       - uses: actions/checkout@v5
       - name: Get Perigree
