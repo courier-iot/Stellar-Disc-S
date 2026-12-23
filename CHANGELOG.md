@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.8.1
+
+### Added
+- After restoring a backup, *Settings → Archive* lists the songs that weren't found
+
+### Removed
+- Nothing
+
+### Changed
+- Restoring a backup finds music videos too, and those from your playlists and favourites count as music
+- Restoring the same backup again completes your playlists instead of adding them twice
+- Backups say which songs are videos
+- On computers, songs are no longer taken for videos
+
 ## v0.8.0
 
 ### Added

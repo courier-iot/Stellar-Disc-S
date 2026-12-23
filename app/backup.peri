@@ -27,6 +27,8 @@ shape Returned {
   lyrics: text
   edit: Edit
   cover: text
+  film: truth
+  ms: whole
 }
 
 // The names that the first app has for the backdrops, in the same order as ours.
@@ -67,6 +69,14 @@ fn object_of(pairs: list of text) -> text {
 
 fn list_of_(parts: list of text) -> text {
   return "[{join(parts, ",")}]"
+}
+
+// Where a song's file is.
+fn path_of(s: Song) -> text {
+  if is_clip(s.id) {
+    return "/storage/emulated/0/{s.folder}/{file_of(s)}"
+  }
+  return replace(music.file(s.id), "\\", "/")
 }
 
 fn as_station(s: Station) -> text {
@@ -155,7 +165,7 @@ fn backup_text(songs: list of Song, version_: text, now: whole) -> text {
           pair_of("album", json_quote(s.own_album)),
           pair_of("duration", "{round(s.seconds * 1000.0)}"),
           pair_of("size", "{max(0, files.size(music.file(s.id)))}"),
-          pair_of("path", json_quote(replace(music.file(s.id), "\\", "/"))),
+          pair_of("path", json_quote(path_of(s))),
           pair_of("link", json_quote(links[file_of(s)] else "")),
         ]) to tracks_
       }
@@ -238,8 +248,8 @@ fn backup_text(songs: list of Song, version_: text, now: whole) -> text {
         pair_of("a", json_quote(s.own_artist)),
         pair_of("al", json_quote(s.own_album)),
         pair_of("d", "{round(s.seconds * 1000.0)}"),
-        pair_of("v", "false"),
-        pair_of("f", json_quote(replace(music.file(s.id), "\\", "/"))),
+        pair_of("v", "{is_clip(s.id)}"),
+        pair_of("f", json_quote(path_of(s))),
       ]
       for m in more {
         add m to about
@@ -370,6 +380,8 @@ fn returned_from(j: Json) -> Returned {
       album = json_text(j, "mal") else "",
     },
     cover = json_text(j, "co") else "",
+    film = (json_truth(j, "v") else false) or is_film_file(json_text(j, "f") else ""),
+    ms = json_whole(j, "d") else 0,
   }
 }
 
@@ -398,6 +410,108 @@ fn keys_here(tracks_: list of Track, songs: list of Song) -> list of text {
   return result
 }
 
+// Whether some of the songs in a backup are videos.
+fn has_films(data: Json) -> truth {
+  for j in (json_list(data, "settings.library") else [] of Json) {
+    if (json_truth(j, "v") else false) {
+      return true
+    }
+  }
+  for p in (json_list(data, "playlists") else [] of Json) {
+    for t in (json_list(p, "tracks") else [] of Json) {
+      if is_film_file(json_text(t, "path") else "") {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+// The same as keys_here, but songs are looked for among the songs and videos among the videos.
+// The first app named videos by what's inside the file and we by the file, so folder and file
+// come first, then the exact length if only one video has it, and then the name.
+fn all_here(tracks_: list of Track, films: list of truth, ms: list of whole, all: list of Song) -> list of text {
+  songs = [] of Song
+  clips = [] of Song
+  by_file = table of text to text
+  by_length = table of whole to text
+  for s in all {
+    if is_clip(s.id) {
+      add s to clips
+      file = file_of(s)
+      bits = split(s.folder, "/")
+      set by_file["{bits[length(bits) - 1]}/{file}"] = s.key
+      set by_file[file] = s.key
+      long = round(s.seconds * 1000.0)
+      if has(by_length, long) {
+        set by_length[long] = ""
+      } else {
+        set by_length[long] = s.key
+      }
+    } else {
+      add s to songs
+    }
+  }
+  result = keys_here(tracks_, songs)
+  asked_ = [] of Track
+  for t in tracks_ {
+    one = t
+    if one.artist == "Video" {
+      set one.artist = "Unknown artist"
+    }
+    add one to asked_
+  }
+  named = keys_here(asked_, clips)
+  // What a playlist said about a video also helps where only its name is known.
+  told = table of text to text
+  for i in 0 to length(tracks_) - 1 {
+    if films[i] and tracks_[i].file != "" {
+      bits = split(tracks_[i].file, "/")
+      file = bits[length(bits) - 1]
+      key = by_file[file] else ""
+      if length(bits) > 1 {
+        set key = by_file["{bits[length(bits) - 2]}/{file}"] else key
+      }
+      if key != "" {
+        set result[i] = key
+        set told["{tracks_[i].title}\n{ms[i]}"] = key
+        skip
+      }
+    }
+    if films[i] {
+      key = by_length[ms[i]] else ""
+      if key == "" {
+        set key = named[i]
+      }
+      if key != "" {
+        set result[i] = key
+      }
+    } else if result[i] == "" {
+      set result[i] = named[i]
+    }
+  }
+  for i in 0 to length(tracks_) - 1 {
+    if films[i] {
+      set result[i] = told["{tracks_[i].title}\n{ms[i]}"] else result[i]
+    }
+  }
+  return result
+}
+
+// Whether all songs of one list are in the other.
+fn is_within(small: list of text, large: list of text) -> truth {
+  there = table of text to truth
+  for k in large {
+    set there[k] = true
+  }
+  for k in small {
+    if not has(there, k) {
+      return false
+    }
+  }
+  return true
+}
+
 // Put a backup where everything is saved. Then it only has to be read again. Gives what happened.
 fn put_back(data: Json, songs: list of Song, now: whole) -> text {
   // The playlists.
@@ -407,12 +521,16 @@ fn put_back(data: Json, songs: list of Song, now: whole) -> text {
     add p.name to names
   }
   wanted = [] of Track
+  films = [] of truth
+  ms = [] of whole
   parts = [] of whole
   titles = [] of text
   for p in (json_list(data, "playlists") else [] of Json) {
     count = 0
     for t in (json_list(p, "tracks") else [] of Json) {
       add track_from(json_text(t, "title") else "", json_text(t, "artist") else "", json_text(t, "album") else "", json_whole(t, "duration") else 0, json_text(t, "link") else "", json_text(t, "path") else "") to wanted
+      add is_film_file(json_text(t, "path") else "") to films
+      add json_whole(t, "duration") else 0 to ms
       set count = count + 1
     }
     add count to parts
@@ -423,14 +541,51 @@ fn put_back(data: Json, songs: list of Song, now: whole) -> text {
     r = returned_from(j)
     add r to extras
     add r.track to wanted
+    add r.film to films
+    add r.ms to ms
   }
-  here = keys_here(wanted, songs)
+  here = all_here(wanted, films, ms, songs)
+  // The names of those that aren't here, to show them.
+  lost = [] of text
+  for i in 0 to length(wanted) - 1 {
+    if here[i] == "" {
+      name = "{wanted[i].artist} – {wanted[i].title}"
+      if films[i] {
+        set name = "▶ {wanted[i].title}"
+      }
+      if not has(lost, name) {
+        add name to lost
+      }
+    }
+  }
+  keep("lost.json", to_json(lost))
+  // Videos that were in a list, a favourite or pinned count as music here too.
+  marks = read_list("music_videos.json")
+  for i in 0 to length(wanted) - 1 {
+    counts = i < length(wanted) - length(extras)
+    if not counts {
+      r = extras[i - length(wanted) + length(extras)]
+      set counts = r.heart >= 0 or r.pin >= 0
+    }
+    if counts and here[i] != "" {
+      number = to_whole(here[i]) else 0
+      if is_clip(number) {
+        mark = "v{number - videos.song(0)}"
+        if not has(marks, mark) {
+          add mark to marks
+        }
+      }
+    }
+  }
+  keep("music_videos.json", to_json(marks))
   pinned = texts_in(data, "s.pinned")
   own_pins = read_list("pinned_lists.json")
   n = 0
   found = 0
   all_tracks = 0
   made = 0
+  fuller = 0
+  before = length(lists_)
   for i in 0 to length(parts) - 1 {
     keys_ = [] of text
     for k in 1 to parts[i] {
@@ -441,11 +596,17 @@ fn put_back(data: Json, songs: list of Song, now: whole) -> text {
       set n = n + 1
       set all_tracks = all_tracks + 1
     }
-    // The same list twice helps nobody.
+    // The same list twice helps nobody. If it came back before with fewer songs, it gets the rest.
     there = false
-    for p in lists_ {
-      if p.name == titles[i] and p.songs == keys_ {
-        set there = true
+    for q in 0 to before - 1 {
+      if lists_[q].name == titles[i] and not there {
+        if is_within(keys_, lists_[q].songs) {
+          set there = true
+        } else if length(lists_[q].songs) > 0 and is_within(lists_[q].songs, keys_) {
+          set lists_[q].songs = keys_
+          set there = true
+          set fuller = fuller + 1
+        }
       }
     }
     if not there {
@@ -536,11 +697,20 @@ fn put_back(data: Json, songs: list of Song, now: whole) -> text {
   if made == 1 {
     set words = "1 playlist back"
   }
+  if made == 0 and fuller > 0 {
+    set words = "{fuller} playlists completed"
+    if fuller == 1 {
+      set words = "1 playlist completed"
+    }
+  }
   if all_tracks > 0 {
     set words = "{words}, {found} of {all_tracks} songs found"
   }
   if known_ > 0 {
     set words = "{words}. Plays and more for {tracks(known_)}"
+  }
+  if length(lost) > 0 {
+    set words = "{words}. What's missing is listed under Archive"
   }
   return words
 }

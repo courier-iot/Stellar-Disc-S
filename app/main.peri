@@ -157,6 +157,9 @@ body Disc {
   covers = table of text to text
   // A backup that may be put back, and how you listen, for the page about it.
   returning = ""
+  // The backup waits for the answer about videos, and what it had that isn't here.
+  back_waits = false
+  lost = [] of text
   stats = stats_of([] of Song, table of text to Taste)
   // Small ones of all backdrops, on one layer, and how many are there already.
   shelf = 0
@@ -430,6 +433,7 @@ body Disc {
     set own_pins = read_list("pinned_lists.json")
     set hidden_folders = read_list("hidden_folders.json")
     set marks = read_list("music_videos.json")
+    set lost = read_list("lost.json")
     set film = read Film from files.read("film.json") else film
     set rack = read Rack from files.read("rack.json") else rack
     set sounds = read list of Sound from files.read("sounds.json") else [] of Sound
@@ -648,6 +652,10 @@ body Disc {
   }
 
   on may_watch(yes: truth) {
+    if back_waits {
+      send self.put_it_back()
+      return
+    }
     if yes {
       send self.load()
     } else {
@@ -686,6 +694,9 @@ body Disc {
       send self.watch_these(films, n)
     } else if what == "see videos" {
       videos.ask()
+    } else if what == "lost" {
+      set lost = [] of text
+      files.remove("lost.json") else { }
     } else if what == "watch" {
       send self.watch_this()
     } else if held_clip >= 0 and held_clip < length(films) and starts(what, "clip ") {
@@ -2990,7 +3001,7 @@ body Disc {
       return
     }
     s = songs[queue[at]]
-    if again or has(edits, s.key) or s.id >= 1125899906842624 {
+    if again or has(edits, s.key) or is_clip(s.id) {
       music.label(s.title, s.artist)
     }
     if has(covers, s.art) {
@@ -3063,6 +3074,14 @@ body Disc {
     data = read_json(returning) else {
       return
     }
+    if on_phone() and not back_waits and not videos.allowed() {
+      if has_films(data) {
+        set back_waits = true
+        videos.ask()
+        return
+      }
+    }
+    set back_waits = false
     set returning = ""
     if tool != "" {
       set tool = "settings"
@@ -3074,7 +3093,7 @@ body Disc {
   }
 
   on put_back_now(data: Json) {
-    words = put_back(data, all_songs([] of text, edits, marks), clock.now())
+    words = put_back(data, all_songs([] of text, edits, all_marks(marks)), clock.now())
     send self.read_all()
     send self.after_return(words)
   }
@@ -5722,7 +5741,7 @@ body Disc {
       set clear_ = "◑ CLEAR VIEW"
     }
     // The clear view only is about the disc, so it makes room while the lyrics are there.
-    watched = s.id >= 1125899906842624
+    watched = is_clip(s.id)
     watch_ = "▶ WATCH"
     if not watched {
       set watch_ = ""
@@ -6769,6 +6788,19 @@ body Disc {
           link_to("Import a playlist", "An .m3u file from another music app or a computer", "m3u in", 0),
         ],
       } to folds_
+      if length(lost) > 0 {
+        rows_l = [words_("These were in the backup, but aren't on this phone or have another name here.")]
+        for i in 0 to min(length(lost), 100) - 1 {
+          add words_(lost[i]) to rows_l
+        }
+        add link_to("Clear this list", "", "lost", 0) to rows_l
+        add Fold {
+          name = "NOT FOUND BY THE BACKUP",
+          value = "{length(lost)}",
+          is_open = true,
+          rows = rows_l,
+        } to folds_
+      }
       if on_phone() {
         rows_v = [words_("Videos saved by Uplink join shuffles like songs. For any other video, hold it and pick Count as music.")]
         if not videos.allowed() {
@@ -8536,8 +8568,13 @@ body Disc {
     wide_ = min(w - 48.0, 420.0)
     x = (w - wide_) / 2.0
     y = max(20.0, h * 0.3 - 60.0)
-    glass(x, y, wide_, 176.0, 14.0, l.one, 20.0, l.panel, l)
-    add Zone { x = x, y = y, w = wide_, h = 176.0, what = "", n = 0 } to making
+    // Room for a longer question.
+    more = 0.0
+    if ask_ == "return" {
+      set more = 44.0
+    }
+    glass(x, y, wide_, 176.0 + more, 14.0, l.one, 20.0, l.panel, l)
+    add Zone { x = x, y = y, w = wide_, h = 176.0 + more, what = "", n = 0 } to making
     title = "NEW PLAYLIST"
     yes = "CREATE"
     if ask_ == "rename" {
@@ -8558,8 +8595,11 @@ body Disc {
       question = "Delete \"{group.title}\"? The tracks stay in your library."
       if ask_ == "return" {
         set question = "Its settings replace yours. Playlists, favourites and plays are added to what's here."
+        if on_phone() and not videos.allowed() {
+          set question = "{question} If it has music videos, allow videos when asked."
+        }
       }
-      rows = rows_of(question, 14.0, 2, wide_ - 40.0, 3, l)
+      rows = rows_of(question, 14.0, 2, wide_ - 40.0, 5, l)
       for i in 0 to length(rows) - 1 {
         say(rows[i], x + 20.0, y + 60.0 + to_real(i) * 20.0, 14.0, 2, 0.2, l.high, l)
       }
@@ -8586,20 +8626,20 @@ body Disc {
       set color = l.red
     }
     far = x + wide_ - 24.0 - wide(yes, 14.0, 1, 2.0, l)
-    say(yes, far, y + 132.0, 14.0, 1, 2.0, color, l)
+    say(yes, far, y + 132.0 + more, 14.0, 1, 2.0, color, l)
     add Zone {
       x = far - 14.0,
-      y = y + 118.0,
+      y = y + 118.0 + more,
       w = x + wide_ - far + 14.0,
       h = 48.0,
       what = "yes",
       n = 0,
     } to making
     near_ = far - 34.0 - wide("CANCEL", 14.0, 0, 2.0, l)
-    say("CANCEL", near_, y + 132.0, 14.0, 0, 2.0, l.low, l)
+    say("CANCEL", near_, y + 132.0 + more, 14.0, 0, 2.0, l.low, l)
     add Zone {
       x = near_ - 14.0,
-      y = y + 118.0,
+      y = y + 118.0 + more,
       w = far - near_ - 6.0,
       h = 48.0,
       what = "no",

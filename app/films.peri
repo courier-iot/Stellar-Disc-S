@@ -71,6 +71,30 @@ fn all_clips() -> list of Clip {
   return found
 }
 
+// Whether a song's number is that of a video. On computers any number may be this large.
+fn is_clip(song: whole) -> truth {
+  return on_phone() and song >= 1125899906842624
+}
+
+fn is_film_file(path: text) -> truth {
+  p = lower(path)
+  for kind in [".mp4", ".mkv", ".webm", ".m4v", ".mov", ".3gp", ".avi"] {
+    if ends(p, kind) {
+      return true
+    }
+  }
+  return false
+}
+
+// Marks with which every video counts.
+fn all_marks(marks: list of text) -> list of text {
+  all = marks
+  for c in all_clips() {
+    add "v{c.id}" to all
+  }
+  return all
+}
+
 // The subtitles that came with a video from Uplink, or "".
 fn subtitles_of(file: text) -> text {
   return files.read("subs/{file}.vtt") else ""
