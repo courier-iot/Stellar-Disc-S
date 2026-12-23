@@ -1,0 +1,209 @@
+// Moving to a new phone: what the old one says about its library, and choosing what comes along.
+// The files themselves go through Swap.
+use "swap.peri"
+
+shape Party {
+  name: text
+  songs: list of whole
+}
+
+// What the old phone tells besides its files: playlists, favourites, and how often each played.
+shape Plan {
+  lists: list of Party
+  hearts: list of whole
+  plays: list of whole
+}
+
+// What is ticked, in numbers.
+shape Load {
+  need: whole
+  songs: whole
+  films: whole
+  here: whole
+  fresh: whole
+  // For each group: how many are ticked, how many can be, and how large they are.
+  ticked: list of whole
+  open_: list of whole
+  sizes: list of whole
+}
+
+fn no_plan() -> Plan {
+  return Plan { lists = [] of Party, hearts = [] of whole, plays = [] of whole }
+}
+
+fn no_load() -> Load {
+  return Load {
+    need = 0,
+    songs = 0,
+    films = 0,
+    here = 0,
+    fresh = 0,
+    ticked = [] of whole,
+    open_ = [] of whole,
+    sizes = [] of whole,
+  }
+}
+
+// By album (0), artist (1) or playlist (2).
+fn parties(items: list of Item, plan: Plan, by: whole) -> list of Party {
+  result = [] of Party
+  if by == 2 {
+    there = table of whole to truth
+    for p in plan.lists {
+      inside = [] of whole
+      for n in p.songs {
+        if n >= 0 and n < length(items) and not has(inside, n) {
+          add n to inside
+          set there[n] = true
+        }
+      }
+      add Party { name = p.name, songs = inside } to result
+    }
+    rest = [] of whole
+    for n in 0 to length(items) - 1 {
+      if not has(there, n) {
+        add n to rest
+      }
+    }
+    if length(rest) > 0 {
+      add Party { name = "Not in a playlist", songs = rest } to result
+    }
+    return result
+  }
+  groups = table of text to list of whole
+  names = [] of text
+  for n in 0 to length(items) - 1 {
+    t = items[n].track
+    name = t.album
+    if is_film_file(t.file) {
+      set name = "▶ Videos"
+    } else if by == 1 {
+      set name = t.artist
+    }
+    if name == "" {
+      set name = "Unknown"
+    }
+    if not has(groups, name) {
+      set groups[name] = [] of whole
+      add name to names
+    }
+    add n to groups[name]
+  }
+  order = [] of text
+  exact = table of text to text
+  for name in names {
+    k = "{lower(name)}\t{name}"
+    add k to order
+    set exact[k] = name
+  }
+  for k in sort(order) {
+    add Party { name = exact[k], songs = groups[exact[k]] } to result
+  }
+  return result
+}
+
+fn weighed(items: list of Item, groups: list of Party) -> Load {
+  result = no_load()
+  on_ = [] of truth
+  can = [] of truth
+  sizes = [] of whole
+  for i in items {
+    add i.match != "have" to can
+    add i.picked and i.match != "have" to on_
+    add max(0, i.track.size) to sizes
+    if i.match == "have" {
+      set result.here = result.here + 1
+    } else if i.match == "new" {
+      set result.fresh = result.fresh + 1
+    }
+    if i.picked and i.match != "have" {
+      set result.need = result.need + max(0, i.track.size)
+      if is_film_file(i.track.file) {
+        set result.films = result.films + 1
+      } else {
+        set result.songs = result.songs + 1
+      }
+    }
+  }
+  for g in groups {
+    ticked = 0
+    able = 0
+    size = 0
+    for n in g.songs {
+      if can[n] {
+        set able = able + 1
+      }
+      if on_[n] {
+        set ticked = ticked + 1
+        set size = size + sizes[n]
+      }
+    }
+    add ticked to result.ticked
+    add able to result.open_
+    add size to result.sizes
+  }
+  return result
+}
+
+// Tick as much as fits: 'first' is 0 for music, 1 for videos and 2 for favourites. Within
+// those, what was played the most comes first.
+fn fitting(items: list of Item, plan: Plan, room: whole, first: whole) -> list of truth {
+  marks = [] of truth
+  loved_ = table of whole to truth
+  for n in plan.hearts {
+    set loved_[n] = true
+  }
+  order = [] of whole
+  worth = [] of whole
+  for n in 0 to length(items) - 1 {
+    add false to marks
+    if items[n].match == "new" {
+      seen_ = is_film_file(items[n].track.file)
+      points = min(900000, plan.plays[n] else 0)
+      if first == 0 and not seen_ or first == 1 and seen_ {
+        set points = points + 1000000
+      }
+      if first == 2 and has(loved_, n) {
+        set points = points + 2000000
+      }
+      if first == 2 and not seen_ {
+        set points = points + 1000000
+      }
+      add n to order
+      add points to worth
+    }
+  }
+  left = room
+  for n in most_first(order, worth) {
+    size = max(0, items[n].track.size)
+    if size <= left {
+      set marks[n] = true
+      set left = left - size
+    }
+  }
+  return marks
+}
+
+fn bytes_text(b: whole) -> text {
+  if b >= 1000000000 {
+    tenths = (b + 50000000) / 100000000
+    return "{tenths / 10}.{tenths mod 10} GB"
+  }
+  if b >= 1000000 {
+    return "{(b + 500000) / 1000000} MB"
+  }
+  return "{(max(0, b) + 500) / 1000} KB"
+}
+
+// On ordinary Wi-Fi, 10 to 20 MB a second.
+fn time_text(b: whole) -> text {
+  slow = b / 10000000 / 60
+  fast = b / 20000000 / 60
+  if slow < 1 {
+    return "under a minute"
+  }
+  if fast < 1 {
+    return "about 1–{slow} min"
+  }
+  return "about {fast}–{slow} min"
+}

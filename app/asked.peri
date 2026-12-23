@@ -1,0 +1,243 @@
+// "Play Bohemian Rhapsody", "play some Daft Punk", "play my gym playlist": what an assistant or
+// another app asks for, found in the library.
+use "tunes.peri"
+
+shape Found {
+  songs: list of whole
+  // Like "songs by Queen".
+  what: text
+}
+
+// Small letters and numbers only, with one space between words.
+fn simple(words: text) -> text {
+  result = [] of text
+  gap = false
+  for sign_ in letters(lower(words)) {
+    if name_letter(code(sign_)) {
+      if gap and length(result) > 0 {
+        add " " to result
+      }
+      set gap = false
+      add sign_ to result
+    } else {
+      set gap = true
+    }
+  }
+  return join(result, "")
+}
+
+// Without "play", "some", "songs by", "on Stellar Disc" and so on.
+fn what_is_asked(raw: text) -> text {
+  q = " {lower(trim(raw))} "
+  for tail in [
+    " on stellar disc",
+    " in stellar disc",
+    " with stellar disc",
+    " from stellar disc",
+    " on stellardisc",
+  ] {
+    if find(q, tail) > 0 {
+      set q = "{part(q, 0, find(q, tail))} "
+    }
+  }
+  set q = trim(q)
+  for tail in [" please", " for me"] {
+    if ends(q, tail) {
+      set q = part(q, 0, length(q) - length(tail))
+    }
+  }
+  for group_ in [
+    ["please "],
+    ["play ", "put on ", "start ", "shuffle ", "listen to "],
+    ["me "],
+    ["some "],
+    [
+      "the song ",
+      "the track ",
+      "the album ",
+      "the playlist ",
+      "song ",
+      "track ",
+      "album ",
+      "playlist ",
+      "songs by ",
+      "songs from ",
+      "music by ",
+      "music from ",
+      "tracks by ",
+      "anything by ",
+      "something by ",
+    ],
+  ] {
+    done = false
+    for lead in group_ {
+      if not done and starts(q, lead) {
+        set q = part(q, length(lead), length(q))
+        set done = true
+      }
+    }
+  }
+  n = simple(q)
+  if has([
+    "music",
+    "songs",
+    "something",
+    "anything",
+    "my music",
+    "my library",
+    "everything",
+    "play",
+  ], n) {
+    return ""
+  }
+  return n
+}
+
+fn songs_asked(songs: list of Song, own: list of Group, raw: text, about: text) -> Found {
+  if length(songs) == 0 {
+    return Found { songs = [] of whole, what = "" }
+  }
+  every = [] of whole
+  for n in 0 to length(songs) - 1 {
+    add n to every
+  }
+  q = what_is_asked(raw)
+  focus = ""
+  for kind in ["artist", "album", "playlist", "audio"] {
+    if focus == "" and has(lower(about), kind) {
+      set focus = kind
+    }
+  }
+  if ends(q, " playlist") {
+    set q = part(q, 0, length(q) - 9)
+    if starts(q, "my ") {
+      set q = part(q, 3, length(q))
+    }
+    set focus = "playlist"
+  }
+  if q == "" {
+    return Found { songs = mixed(every), what = "your library on shuffle" }
+  }
+  if focus == "" or focus == "playlist" {
+    for loose in 0 to 1 {
+      for g in own {
+        name = simple(g.title)
+        if length(g.songs) > 0 and (name == q or loose == 1 and focus == "playlist" and name != "" and (has(name, q) or has(q, name))) {
+          return Found { songs = g.songs, what = "your {g.title} playlist" }
+        }
+      }
+    }
+  }
+  names = [] of text
+  bands = [] of text
+  discs = [] of text
+  for s in songs {
+    add simple(s.title) to names
+    add simple(s.artist) to bands
+    add simple(s.album) to discs
+  }
+  if focus == "artist" or focus == "album" {
+    pool = bands
+    if focus == "album" {
+      set pool = discs
+    }
+    for loose in 0 to 1 {
+      for name in pool {
+        if name == q or loose == 1 and has(name, q) {
+          return all_named(songs, pool, name, focus)
+        }
+      }
+    }
+  }
+  words = [] of text
+  for word in split(q, " ") {
+    if not has(["by", "the", "from", "feat", "ft", "and"], word) {
+      add word to words
+    }
+  }
+  halves = split(q, " by ")
+  best = -1
+  points = 0
+  kind_ = ""
+  for n in every {
+    t = names[n]
+    a = bands[n]
+    d = discs[n]
+    score = 0
+    is_ = "song"
+    if t == q {
+      set score = 100
+    } else if "{t} {a}" == q or "{a} {t}" == q {
+      set score = 98
+    } else if length(halves) == 2 and t == halves[0] and has(a, halves[1]) {
+      set score = 96
+    } else if t != "" and (starts(t, q) or length(q) >= 4 and has(t, q)) {
+      set score = 80
+    } else if focus != "audio" and a == q {
+      set score = 75
+      set is_ = "artist"
+    } else if length(words) > 1 and all_in(words, split("{t} {a}", " ")) {
+      set score = 70
+    } else if focus != "audio" and d == q {
+      set score = 60
+      set is_ = "album"
+    } else if focus != "audio" and length(q) >= 3 and has(a, q) {
+      set score = 45
+      set is_ = "artist"
+    } else if focus != "audio" and length(q) >= 3 and has(d, q) {
+      set score = 40
+      set is_ = "album"
+    }
+    if score > points {
+      set points = score
+      set best = n
+      set kind_ = is_
+    }
+  }
+  if best < 0 {
+    return Found { songs = [] of whole, what = "" }
+  }
+  if kind_ == "artist" {
+    return all_named(songs, bands, bands[best], "artist")
+  }
+  if kind_ == "album" {
+    return all_named(songs, discs, discs[best], "album")
+  }
+  // That song, and then more of the same artist.
+  more = [] of whole
+  for n in every {
+    if n != best and bands[n] == bands[best] {
+      add n to more
+    }
+  }
+  result = [best]
+  for n in mixed(more) {
+    add n to result
+  }
+  return Found { songs = result, what = "{songs[best].title} by {songs[best].artist}" }
+}
+
+fn all_in(words: list of text, there: list of text) -> truth {
+  for word in words {
+    if not has(there, word) {
+      return false
+    }
+  }
+  return true
+}
+
+fn all_named(songs: list of Song, names: list of text, name: text, kind: text) -> Found {
+  found = [] of whole
+  for n in 0 to length(songs) - 1 {
+    if names[n] == name {
+      add n to found
+    }
+  }
+  if kind == "artist" {
+    return Found { songs = mixed(found), what = "songs by {songs[found[0]].artist}" }
+  }
+  return Found {
+    songs = sort_songs(songs, found, "ARTIST"),
+    what = "the album {songs[found[0]].album}",
+  }
+}

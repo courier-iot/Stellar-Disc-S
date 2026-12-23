@@ -1,0 +1,98 @@
+// The welcome tour, what's new, the report after a crash, and the engine of Uplink.
+use "look.peri"
+dock canvas
+
+shape Page {
+  sign: text
+  title: text
+  words: text
+}
+
+fn tour_pages() -> list of Page {
+  return [
+    Page {
+      sign = "◉",
+      title = "WELCOME TO STELLAR//DISC",
+      words = "A music player from deep space. Your songs, videos and playlists, all in one neon cockpit.",
+    },
+    Page {
+      sign = "⇄",
+      title = "SWIPE TO STEER",
+      words = "Swipe the disc or the mini player to change songs. Double-tap the disc to pause, hold it for the queue, swipe up for lyrics, and slide along the right edge for the volume.",
+    },
+    Page {
+      sign = "♥",
+      title = "YOUR FAVOURITES",
+      words = "Tap ♥ in the player, the notification or the widget. Favourites, playlists and mixes all live on the home screen.",
+    },
+    Page {
+      sign = "⇣",
+      title = "UPLINK",
+      words = "Paste or share a link from YouTube, SoundCloud, Bandcamp and 1,000+ sites to download it, or just play it. Only grab what you have the rights to.",
+    },
+    Page {
+      sign = "⇄",
+      title = "SWAP",
+      words = "Share playlists with friends: scan a QR code on the same Wi-Fi, or send a list of links anywhere. Songs you already have are skipped.",
+    },
+    Page {
+      sign = "♪",
+      title = "MAKE IT YOURS",
+      words = "Backdrops, accent colours, pure black, lyrics, an equalizer and a widget. Every gesture is in Settings → System → Gestures & tips. Next, Android asks for access to your music.",
+    },
+  ]
+}
+
+// What the newest version brought: names of parts and lines below them.
+fn whats_new() -> list of text {
+  return [
+    "ADDED",
+    "• Music videos play right in Now Playing, in place of the disc. Tap for fullscreen, or pick ♪ AUDIO ONLY",
+    "• The large card on Home shows what you like: most played, a playlist, a forgotten gem, an hourly pick and more",
+    "• Move to a new phone: music, videos, playlists and settings over Wi-Fi (Settings → Archive)",
+    "• UNDO after taking songs out of the queue or a playlist, or deleting a playlist",
+    "• Slide along the right edge of the player for the volume",
+    "• Uplink: Wi-Fi only, your own yt-dlp options, nightly updates, cookies.txt, and the engine's spool-up",
+    "• Radio near you, and logos for your own stations",
+    "• Lyrics that are inside a song's file",
+    "• Assistants and other apps can ask for songs; sharing with Hub Connect S",
+    "• Long mixes and podcasts go on where you left them",
+    "CHANGED",
+    "• Search finds playlists, artists and albums too",
+    "• Mixes by genre, and several songs can be deleted at once",
+  ]
+}
+
+// Uplink's turbine: 0 is still and cold, 1 is fast and hot.
+fn turbine(x: real, y: real, r: real, heat: real, angle: real, cooling: truth, l: Look) {
+  cold = hex(5220607)
+  hot = between(l.one, hex(16743982), 0.5)
+  glow_ = between(cold, hot, heat)
+  canvas.glow(x, y, r, faint(glow_, 0.15 + 0.35 * heat))
+  canvas.ring(x, y, r * 0.86, 3.0, faint(glow_, 0.7))
+  canvas.ring(x, y, r * 0.93, 1.0, faint(glow_, 0.25))
+  if heat > 0.01 {
+    canvas.new_path()
+    canvas.arc_to(x, y, r * 0.98, 135.0, 270.0 * heat)
+    canvas.stroke(4.0, glow_)
+  }
+  blade = between(hex(2763332), glow_, 0.35 + 0.5 * heat)
+  for i in 0 to 11 {
+    a = angle + to_real(i) * 30.0
+    b = a + 20.0
+    canvas.new_path()
+    canvas.move_to(x + cos(a) * r * 0.18, y + sin(a) * r * 0.18)
+    canvas.line_to(x + cos(b) * r * 0.8, y + sin(b) * r * 0.8)
+    canvas.stroke(7.0, blade)
+  }
+  canvas.circle(x, y, r * 0.22, canvas.radial(x, y, r * 0.22, [faint(canvas.color(255, 255, 255), 0.4 + 0.6 * heat), glow_, l.void]))
+  if cooling {
+    for i in 0 to 9 {
+      p = angle / 360.0 + to_real(i) / 10.0
+      set p = p - to_real(floor(p))
+      a = to_real(i) * 36.0
+      far = r * (0.9 + p * 0.4)
+      canvas.circle(x + cos(a) * far, y + sin(a) * far, r * (0.04 + 0.06 * p), faint(cold, (1.0 - p) * 0.25 * (1.0 - heat)))
+    }
+  }
+}

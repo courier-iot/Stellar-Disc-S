@@ -11,6 +11,11 @@
 // lyrics.peri  finding lyrics and reading them
 // uplink.peri  getting songs and videos from links
 // films.peri   videos
+// hero.peri    the large card, Undo, and settings that came later
+// asked.peri   "play this" from assistants and other apps
+// move.peri    moving to a new phone
+// tour.peri    the welcome tour, what is new, and the turbine
+// guard.peri   which options of your own yt-dlp may have
 // radio.peri   stations, and where to find them
 // swap.peri    playlists from one device to another
 // icons.peri   Google's Material icons as curves
@@ -23,6 +28,11 @@ use "tunes.peri"
 use "lyrics.peri"
 use "uplink.peri"
 use "films.peri"
+use "hero.peri"
+use "asked.peri"
+use "move.peri"
+use "tour.peri"
+use "guard.peri"
 use "radio.peri"
 use "swap.peri"
 use "rack.peri"
@@ -114,6 +124,56 @@ body Disc {
   watching = [] of Clip
   watch_at = 0
   watch_song = ""
+  // What the player shows of a video, and what came with the match.
+  extra = plain_extra()
+  // The large card, and the hour that it was chosen in.
+  star_ = no_hero()
+  star_hour = -1
+  // Playlists, artists and albums that the search finds.
+  finds = [] of Group
+  // Where long tracks were left, in seconds.
+  longs = table of text to real
+  // What Undo brings back: "queue" with a song, its neighbours and its place, or "lists" with
+  // all playlists as they were. It counts while its message is there.
+  undo = ""
+  undo_news = ""
+  undo_song = -1
+  undo_before = -1
+  undo_after = -1
+  undo_at = 0
+  undo_lists = [] of Playlist
+  undo_pins = [] of text
+  undo_hearts = [] of text
+  // The phone's loudness while a finger moves along the right edge.
+  loud = 0.0
+  loud_left = 0.0
+  edge_y = 0.0
+  edge_h = 0.0
+  clear_for = 0.0
+  // The page of the tour or -1; the turbine that comes before and after Uplink ("up", "down" or
+  // ""), when it began, how hot it is, and how far it has turned.
+  tour = -1
+  gate = ""
+  gate_time = 0.0
+  heat = 0.0
+  blades = 0.0
+  // What an assistant asked for while the library was still on its way.
+  wish_play = ""
+  wish_focus = ""
+  wish_tries = 0
+  // Moving to a new phone: whether this is about that, what the old one said, how it's shown
+  // and what is ticked.
+  move_ = false
+  move_plan = no_plan()
+  move_backup = ""
+  move_bring = true
+  move_due = false
+  move_by = 0
+  move_first = 0
+  move_room = 0
+  move_groups = [] of Party
+  move_load = no_load()
+  move_open = table of whole to truth
   // A live feed is on its way, why the last one didn't work, and the page that it comes from.
   feeding = false
   feed_trouble = ""
@@ -299,13 +359,15 @@ body Disc {
   emits power()
   emits update()
   emits is_known(site_key: text, key: text)
+  emits rules_are(what: Extra)
   emits still_here(names: table of text to truth)
   emits find_words(what: Quest)
   emits search_words(what: Quest)
   emits look_for(what: Band)
   emits played_station(what: Station)
-  emits add_station(name: text, address: text, play: truth)
+  emits add_station(name: text, address: text, logo: text, play: truth)
   emits share(what: Offer, songs: list of whole)
+  emits share_all(what: Offer, songs: list of whole, plan: text, backup: text)
   emits allow(id: text, yes: truth)
   emits join(what: Invite)
   emits fetch_songs(which: list of whole)
@@ -434,6 +496,8 @@ body Disc {
     set hidden_folders = read_list("hidden_folders.json")
     set marks = read_list("music_videos.json")
     set lost = read_list("lost.json")
+    set extra = read Extra from files.read("extra.json") else extra
+    set longs = read table of text to real from files.read("long.json") else table of text to real
     set film = read Film from files.read("film.json") else film
     set rack = read Rack from files.read("rack.json") else rack
     set sounds = read list of Sound from files.read("sounds.json") else [] of Sound
@@ -455,6 +519,18 @@ body Disc {
       set news = "Closed last time: {closed_why}"
       set news_left = 6.0
     }
+    version_ = trim(files.packed("version.txt") else "")
+    if closed_why != "" and closed_why != (files.read("closed.txt") else "") {
+      set news_left = 0.0
+      set sheet = "crash"
+    } else if not extra.toured and not files.exists("settings.json") {
+      set tour = 0
+    } else if extra.seen != version_ {
+      set sheet = "whats new"
+    }
+    set extra.toured = extra.toured or tour < 0
+    set extra.seen = version_
+    send self.save_extra()
     files.save("closed.txt", closed_why) else { }
     send self.face_changed()
   }
@@ -706,6 +782,8 @@ body Disc {
         send self.watch_these(films, held_clip)
       } else if what == "clip listen" {
         set sheet = ""
+        set extra.audio_only = true
+        send self.save_extra()
         for k in 0 to length(songs) - 1 {
           if songs[k].id == c.song {
             send self.play_song(k)
@@ -819,7 +897,81 @@ body Disc {
   // ---- what others bring ----
 
   // Someone shared a link with us.
+  // "Play this" from an assistant. Right after the start, the library isn't there yet.
+  on play_asked() {
+    if length(songs) == 0 {
+      set wish_tries = wish_tries + 1
+      if wish_tries < 20 and allowed {
+        clock.ring("wish", 0.5)
+      }
+      return
+    }
+    found = songs_asked(songs, own, wish_play, wish_focus)
+    if length(found.songs) == 0 {
+      set news = "Nothing in your library matches \"{wish_play}\""
+    } else {
+      send self.play_list(found.songs, false)
+      set news = "Playing {found.what}"
+    }
+    set news_left = 3.0
+  }
+
+  // A download that another app would like: a link or words, "video" or "music", and how good.
+  on uplink_asked(about: table of text to text) {
+    link_ = link_in(about["url"] else "")
+    words = trim(about["query"] else "")
+    if not starts(link_, "http") {
+      if words == "" {
+        return
+      }
+      set link_ = "ytsearch1:{replace(part(words, 0, min(200, length(words))), "\n", " ")}"
+    }
+    m = more_
+    set m.manual = false
+    f = film
+    kind = lower(about["kind"] else "")
+    if kind == "video" and on_phone() {
+      set f.on_ = true
+    } else if kind == "music" or kind == "audio" {
+      set f.on_ = false
+    }
+    quality = lower(about["quality"] else "")
+    if quality == "best" {
+      set m.quality = 0
+    } else if quality == "balanced" {
+      set m.quality = 1
+    } else if quality == "saver" or quality == "data saver" or quality == "data_saver" {
+      set m.quality = 2
+    }
+    if extra.assist {
+      w = self_order(link_, m, f)
+      set w.whole_list = link_kind(link_) == "list"
+      set w.play = lower(about["queue_when_done"] else "") == "true"
+      emit order(w)
+      set news = "Uplink is getting what another app asked for"
+      set news_left = 3.0
+    } else {
+      set more_ = m
+      set film = f
+      send self.open_uplink()
+      send self.set_address(link_)
+      set news = "Another app asks for this. Look it over, then tap TRANSMIT."
+      set news_left = 4.0
+    }
+  }
+
   on shared(what: text, about: table of text to text) {
+    if what == "play" {
+      set wish_play = about["query"] else ""
+      set wish_focus = about["focus"] else ""
+      set wish_tries = 0
+      send self.play_asked()
+      return
+    }
+    if ends(what, ".UPLINK") {
+      send self.uplink_asked(about)
+      return
+    }
     words = about["text"] else ""
     if is_links(words) or starts(trim(words), "SDS1|") {
       send self.open_swap()
@@ -850,6 +1002,9 @@ body Disc {
   on open_uplink() {
     send self.open_tool("uplink")
     set signed_in = vault.kept("youtube") != ""
+    set gate = "up"
+    set gate_time = 0.0
+    set heat = 0.0
     emit power()
   }
 
@@ -990,6 +1145,7 @@ body Disc {
         }
       }
     }
+    send self.move_end()
   }
 
   // The YouTube sign-in is done once the page has what only members get.
@@ -1356,16 +1512,17 @@ body Disc {
     } else if what == "add station" {
       set typed_in["address of a station"] = ""
       set typed_in["name of a station"] = ""
+      set typed_in["logo of a station"] = ""
       set trouble_ = ""
       set sheet = "add station"
       set typing = "address of a station"
       phone.keyboard(true)
     } else if what == "type add" {
-      set typing = ["address of a station", "name of a station"][n]
+      set typing = ["address of a station", "name of a station", "logo of a station"][n]
       phone.keyboard(true)
     } else if what == "add it" {
       set trouble_ = ""
-      emit add_station(typed_in["name of a station"] else "", typed_in["address of a station"] else "", n == 1)
+      emit add_station(typed_in["name of a station"] else "", typed_in["address of a station"] else "", typed_in["logo of a station"] else "", n == 1)
     } else if what == "held love" {
       send self.love_station(station_held)
       set sheet = ""
@@ -1441,7 +1598,215 @@ body Disc {
   }
 
   // Give a playlist away.
+  // ---- moving to a new phone ----
+
+  // The old one: offer everything.
+  on move_out() {
+    send self.open_swap()
+    send self.save_queue()
+    send self.save_settings()
+    set stale = true
+    send self.tidy()
+    send self.move_offer()
+  }
+
+  on move_offer() {
+    every = [] of whole
+    place = table of text to whole
+    heard_ = [] of whole
+    for n in 0 to length(songs) - 1 {
+      add n to every
+      set place[songs[n].key] = n
+      add (tastes[songs[n].key] else no_taste()).plays to heard_
+    }
+    all = tracks_of(songs, every, origins)
+    numbers = ids_of(songs, every)
+    for c in clips {
+      // Videos that aren't music come too.
+      if not has(numbers, c.song) {
+        add Track {
+          title = c.title,
+          artist = "Video",
+          album = c.folder,
+          seconds = round(c.seconds),
+          size = max(0, music.size(c.song)),
+          file = c.file,
+          address = "",
+        } to all
+        add c.song to numbers
+        add 0 to heard_
+      }
+    }
+    loved_ = [] of whole
+    for k in hearts {
+      if has(place, k) {
+        add place[k] to loved_
+      }
+    }
+    their = [] of Party
+    for g in own {
+      add Party { name = g.title, songs = g.songs } to their
+    }
+    set callsign = trim(files.read("callsign.txt") else "")
+    set move_ = true
+    set swap_list = Group { key = "", title = "Move from {callsign}", note = "", songs = every }
+    set swapping = "share"
+    set swap_near = true
+    set swap_code = ""
+    set swap_guests = 0
+    set swap_sent = 0
+    set swap_asking = [] of Asking
+    set scrolls["swap"] = 0.0
+    set qr_for = ""
+    if length(all) == 0 {
+      set swap_list.songs = [] of whole
+      return
+    }
+    if length(every) == 0 {
+      add 0 to swap_list.songs
+    }
+    size = 0
+    for t in all {
+      set size = size + t.size
+    }
+    set swap_list.note = "{length(all)} files · {bytes_text(size)}"
+    version_ = trim(files.packed("version.txt") else "")
+    words = backup_text(all_songs([] of text, edits, all_marks(marks)), version_, clock.now())
+    emit share_all(Offer { name = swap_list.title, tracks = all }, numbers, to_json(Plan { lists = their, hearts = loved_, plays = heard_ }), words)
+  }
+
+  // The new one hears about the plan before the list comes.
+  on moving(plan: text, backup: text) {
+    if swapping == "join" {
+      set move_plan = read Plan from plan else no_plan()
+      set move_backup = backup
+      set move_ = true
+    }
+  }
+
+  on move_review(what: Offer) {
+    set swap_near = true
+    set swap_list = Group { key = "", title = what.name, note = "", songs = [] of whole }
+    set swap_keep = false
+    set swap_target = ""
+    set scrolls["swap"] = 0.0
+    set items = compared(what.tracks, songs, origins)
+    by_name = table of text to Clip
+    for c in clips {
+      set by_name[lower(c.file)] = c
+    }
+    for i in 0 to length(items) - 1 {
+      t = items[i].track
+      if is_film_file(t.file) {
+        set items[i].match = "new"
+        set items[i].key = ""
+        set items[i].picked = true
+        if has(by_name, lower(t.file)) {
+          if abs(by_name[lower(t.file)].seconds - to_real(t.seconds)) <= 2.0 {
+            set items[i].match = "have"
+            set items[i].picked = false
+          }
+        }
+      }
+    }
+    set move_by = 0
+    set move_first = 0
+    set move_bring = true
+    set move_open = table of whole to truth
+    set move_room = max(0, files.room() - 1000000000)
+    set swapping = "move"
+    send self.move_sort()
+    // If it doesn't all fit, begin with what does.
+    if move_load.need > move_room and move_room > 0 {
+      send self.act_move("move fit", 0)
+    }
+  }
+
+  on move_sort() {
+    set move_groups = parties(items, move_plan, move_by)
+    set move_load = weighed(items, move_groups)
+  }
+
+  on act_move(what: text, n: whole) {
+    if what == "move out" {
+      send self.move_out()
+      return
+    } else if what == "move in" {
+      send self.open_swap()
+      send self.act_swap("scan", 0)
+      return
+    } else if what == "move pick" {
+      for i in 0 to length(items) - 1 {
+        seen_ = is_film_file(items[i].track.file)
+        set items[i].picked = items[i].match != "have" and (n == 0 or n == 1 and not seen_ or n == 2 and seen_)
+      }
+    } else if what == "move first" {
+      set move_first = n
+    } else if what == "move fit" {
+      ticks = fitting(items, move_plan, move_room, move_first)
+      for i in 0 to length(items) - 1 {
+        set items[i].picked = ticks[i]
+      }
+    } else if what == "move bring" {
+      set move_bring = not move_bring
+    } else if what == "move by" {
+      set move_by = n
+      set move_open = table of whole to truth
+      set move_groups = parties(items, move_plan, move_by)
+    } else if what == "move open" {
+      set move_open[n] = not (move_open[n] else false)
+    } else if what == "move party" and n < length(move_groups) {
+      all_on = move_load.ticked[n] == move_load.open_[n]
+      for i in move_groups[n].songs {
+        if items[i].match != "have" {
+          set items[i].picked = not all_on
+        }
+      }
+    } else if what == "move item" and n < length(items) {
+      if items[n].match != "have" {
+        set items[n].picked = not items[n].picked
+      }
+    } else if what == "move go" {
+      which = [] of whole
+      for i in 0 to length(items) - 1 {
+        if items[i].picked and items[i].match != "have" {
+          add i to which
+        }
+      }
+      set move_due = move_bring
+      set scrolls["swap"] = 0.0
+      if length(which) == 0 {
+        emit quit_swap()
+        set swapping = ""
+        set move_ = false
+        set tool = ""
+        send self.move_end()
+      } else {
+        set swapping = "moving"
+        set swap_words = "Moving in…"
+        emit fetch_songs(which)
+      }
+      return
+    } else {
+      return
+    }
+    set move_load = weighed(items, move_groups)
+  }
+
+  // Once the files are in the library: playlists, favourites, plays and settings.
+  on move_end() {
+    if move_due {
+      set move_due = false
+      data = read_json(move_backup) else {
+        return
+      }
+      set move_backup = ""
+      send self.put_back_now(data)
+    }
+  }
+
   on share_group(g: Group) {
+    set move_ = false
     set swap_list = g
     set swapping = "share"
     set swap_near = true
@@ -1457,6 +1822,10 @@ body Disc {
   }
 
   on share_now() {
+    if move_ {
+      send self.move_offer()
+      return
+    }
     emit share(Offer { name = swap_list.title, tracks = tracks_of(songs, swap_list.songs, origins) }, ids_of(songs, swap_list.songs))
   }
 
@@ -1536,6 +1905,8 @@ body Disc {
   }
 
   on go_in() {
+    set move_ = false
+    set move_backup = ""
     set swapping = "join"
     set swap_words = "Reaching {room_.name}…"
     set typing = ""
@@ -1551,7 +1922,9 @@ body Disc {
   }
 
   on offered(what: Offer) {
-    if swapping == "join" {
+    if swapping == "join" and move_ {
+      send self.move_review(what)
+    } else if swapping == "join" {
       send self.review(what, true)
     }
   }
@@ -1611,6 +1984,8 @@ body Disc {
           target = swap_target,
           play = false,
           skip_known = true,
+          extra = "",
+          tags = true,
         }
         if more_.manual {
           set w.format = more_.format
@@ -1709,9 +2084,13 @@ body Disc {
       set swap_words = "{swap_words} · playlist ready"
     }
     set swapping = "done"
+    if move_due and length(landing) == 0 {
+      send self.move_end()
+    }
   }
 
   on act_swap(what: text, n: whole) {
+    send self.act_move(what, n)
     if what == "swap" {
       send self.open_swap()
     } else if what == "share list" {
@@ -1827,6 +2206,9 @@ body Disc {
     if trim(kept) != "" {
       set lyrics = read_lyrics(kept, "saved")
       set lyrics_are = "ready"
+    } else if trim(music.words(s.id)) != "" {
+      set lyrics = read_lyrics(music.words(s.id), "the file")
+      set lyrics_are = "ready"
     } else if more_.lyrics {
       set lyrics_are = "looking"
       emit find_words(quest_for(s))
@@ -1884,6 +2266,18 @@ body Disc {
           send self.hang_up(path)
         } else if why == "cover" {
           send self.new_cover(path)
+        } else if why == "cookies" {
+          cookies = cookies_from(files.read(path) else "")
+          files.remove(path) else { }
+          if cookies == "" {
+            set news = "No YouTube cookies in that file. Export it while you're signed in to youtube.com."
+          } else if vault.keep("youtube", cookies) {
+            set signed_in = true
+            set news = "YouTube sign-in saved. Uplink uses it."
+          } else {
+            set news = "Your phone couldn't keep the sign-in"
+          }
+          set news_left = 4.0
         } else if why == "backup" {
           send self.look_at_backup(path)
         } else {
@@ -1965,6 +2359,7 @@ body Disc {
   // ---- touching Uplink ----
 
   on act_uplink(what: text, n: whole) {
+    send self.act_star(what, n)
     send self.act_config(what, n)
     send self.act_films(what, n)
     send self.act_edit(what, n)
@@ -1976,7 +2371,9 @@ body Disc {
     if what == "uplink" {
       send self.open_uplink()
     } else if what == "leave uplink" {
-      set tool = ""
+      set gate = "down"
+      set gate_time = 0.0
+      set heat = 1.0
     } else if what == "address" {
       set typing = "address"
       phone.keyboard(true)
@@ -2072,6 +2469,10 @@ body Disc {
     set w.whole_list = whole_list
     set w.target = target
     set w.play = more_.play
+    if more_.manual {
+      set w.extra = extra.args
+      set w.tags = extra.tags
+    }
     emit order(w)
     set address = ""
     // Show what's on its way.
@@ -2135,6 +2536,7 @@ body Disc {
       }
     }
     set shown = sort_songs(songs, found, order)
+    set finds = groups_like(q, own, artists, albums)
     places = [] of whole
     for i in 0 to 26 {
       add -1 to places
@@ -2159,10 +2561,7 @@ body Disc {
   on pick() {
     now = clock.now()
     set picks = picks_of(songs, tastes, now, clock.local(), 13)
-    if length(picks) > 0 {
-      s = songs[picks[0]]
-      set reason = reason_for(tastes[s.key] else no_taste(), s, now, clock.local())
-    }
+    send self.choose_star()
     set heard = 0
     played = [] of whole
     last = [] of whole
@@ -2221,6 +2620,202 @@ body Disc {
     }
   }
 
+  // Choose what the large card shows.
+  on choose_star() {
+    set star_ = hero_of(extra, songs, picks, tastes, own, own_pins, clock.now(), clock.local())
+    set star_hour = date_of(clock.local()).hour
+  }
+
+  on save_extra() {
+    keep("extra.json", to_json(extra))
+    emit rules_are(extra)
+  }
+
+  on act_star(what: text, n: whole) {
+    if what == "star" {
+      set scrolls["sheet"] = 0.0
+      set sheet = "star"
+    } else if what == "star mode" {
+      set extra.hero = n
+      set extra.hero_hidden = false
+      if n == 9 and not has(names_of(own), extra.hero_list) {
+        for g in own {
+          if extra.hero_list == "" or not has(names_of(own), extra.hero_list) {
+            set extra.hero_list = g.key
+          }
+        }
+      }
+      send self.save_extra()
+      send self.choose_star()
+      if n != 9 {
+        set sheet = ""
+      }
+    } else if what == "star list" and n < length(own) {
+      set extra.hero = 9
+      set extra.hero_list = own[n].key
+      send self.save_extra()
+      send self.choose_star()
+      set sheet = ""
+    } else if what == "star hide" {
+      set extra.hero_hidden = not extra.hero_hidden
+      send self.save_extra()
+    } else if what == "star open" {
+      for g in own {
+        if g.key == star_.key {
+          send self.open_group(g)
+        }
+      }
+    } else if what == "star play" and star_.song >= 0 {
+      if length(star_.songs) == 0 {
+        send self.play_song(star_.song)
+      } else {
+        send self.play_list(star_.songs, false)
+      }
+    } else if what == "found" and n < length(finds) {
+      send self.open_group(finds[n])
+    } else if what == "undo" {
+      send self.undo_it()
+    } else if what == "audio only" {
+      set extra.audio_only = not extra.audio_only
+      send self.save_extra()
+    } else if what == "gate" {
+      // A tap goes on right away.
+      if gate == "down" {
+        set tool = ""
+      }
+      set gate = ""
+    } else if what == "tour next" {
+      if tour + 1 < length(tour_pages()) {
+        set tour = tour + 1
+      } else {
+        send self.act_star("tour skip", 0)
+      }
+    } else if what == "tour skip" {
+      set tour = -1
+      set extra.toured = true
+      send self.save_extra()
+    } else if what == "tour again" {
+      set tour = 0
+    } else if what == "whats new" {
+      set scrolls["sheet"] = 0.0
+      set sheet = "whats new"
+    } else if what == "report" {
+      version_ = trim(files.packed("version.txt") else "")
+      words = "**What were you doing when it closed?**\n\n\n**What the phone said**\n```\nStellar Disc S v{version_}\n{part(closed_why, 0, min(3000, length(closed_why)))}\n```"
+      phone.open("https://github.com/courier-iot/Stellar-Disc-Player/issues/new?title={web_words("Stellar Disc S v{version_} closed by itself")}&body={web_words(words)}")
+      set sheet = ""
+    } else if what == "x wifi" {
+      set extra.wifi = not extra.wifi
+      send self.save_extra()
+    } else if what == "x assist" {
+      set extra.assist = not extra.assist
+      send self.save_extra()
+    } else if what == "x hub" {
+      set extra.hub = not extra.hub
+      send self.save_extra()
+      if extra.hub and not phone.has("com.stellarhub.hubconnects") {
+        set news = "Hub Connect S isn't on this phone yet. It hears you once it is."
+        set news_left = 3.0
+      }
+    } else if what == "x nightly" {
+      set extra.nightly = not extra.nightly
+      send self.save_extra()
+    } else if what == "x strict" {
+      set extra.strict = not extra.strict
+      send self.save_extra()
+    } else if what == "x helpers" {
+      set extra.helpers = not extra.helpers
+      send self.save_extra()
+    } else if what == "x tags" {
+      set extra.tags = not extra.tags
+      send self.save_extra()
+    } else if what == "x always" {
+      send self.question("always", extra.always)
+    } else if what == "x args" {
+      send self.question("args", extra.args)
+    } else if what == "x cookies" {
+      if on_phone() {
+        set picking = "cookies"
+        phone.pick("cookies", "*/*")
+      } else {
+        set news = "Signing in works in the phone app"
+        set news_left = 3.0
+      }
+    } else if what == "near me" {
+      if band.country == phone.country() and band.country != "" {
+        send self.act_radio("choose country", -1)
+      } else {
+        all = countries()
+        for i in 0 to length(all) - 1 {
+          if part(all[i], 0, 2) == phone.country() {
+            send self.act_radio("choose country", i)
+          }
+        }
+      }
+    } else if what == "many delete" {
+      these = [] of whole
+      for k in keys(chosen) {
+        add songs[k].id to these
+      }
+      if length(these) > 0 {
+        if on_phone() {
+          // Android asks whether that's right.
+          music.remove_all(these)
+        } else {
+          send self.question("trash", "")
+        }
+      }
+      set sheet = ""
+    }
+  }
+
+  // ---- undo ----
+
+  on can_undo(what: text, words: text) {
+    set undo = what
+    set undo_news = words
+    set news = words
+    set news_left = 6.0
+  }
+
+  on undo_it() {
+    if undo == "queue" {
+      place = place_back(queue, undo_before, undo_after, undo_at)
+      fresh_ = [] of whole
+      for i in 0 to length(queue) {
+        if i == place {
+          add undo_song to fresh_
+        }
+        if i < length(queue) {
+          add queue[i] to fresh_
+        }
+      }
+      set queue = fresh_
+      if place <= at {
+        set at = at + 1
+      }
+      send self.save_queue()
+    } else if undo == "lists" {
+      set lists = undo_lists
+      set own_pins = undo_pins
+      keep("pinned_lists.json", to_json(own_pins))
+      send self.save_lists()
+    } else if undo == "hearts" {
+      set hearts = undo_hearts
+      set hearted = table of text to truth
+      for k in hearts {
+        set hearted[k] = true
+      }
+      keep("favorites.json", to_json(hearts))
+      send self.face_soon()
+      send self.buttons()
+      set stale = true
+    }
+    set undo = ""
+    set news = "Brought back"
+    set news_left = 1.5
+  }
+
   // Your own playlists, without the songs that aren't there now.
   on gather() {
     set own = [] of Group
@@ -2262,6 +2857,8 @@ body Disc {
   }
 
   on take_out(gone_: list of text) {
+    set undo_lists = lists
+    set undo_pins = own_pins
     for i in 0 to length(lists) - 1 {
       if "playlist:{lists[i].id}" == group.key {
         kept = [] of text
@@ -2273,8 +2870,7 @@ body Disc {
         set lists[i].songs = kept
       }
     }
-    set news = "Removed {length(gone_)} from {group.title}"
-    set news_left = 2.0
+    send self.can_undo("lists", "Removed {length(gone_)} from {group.title}")
     send self.save_lists()
   }
 
@@ -2293,7 +2889,7 @@ body Disc {
   on question(what: text, start: text) {
     set ask_ = what
     set entry = start
-    if what != "drop" {
+    if what != "drop" and what != "trash" {
       phone.keyboard(true)
     }
   }
@@ -2301,9 +2897,37 @@ body Disc {
   // The answer to a question was yes.
   on answered() {
     name = trim(entry)
+    if ask_ == "always" or ask_ == "args" {
+      if ask_ == "always" {
+        set extra.always = name
+      } else {
+        set extra.args = name
+      }
+      send self.save_extra()
+      bad = bad_options(name, extra.strict)
+      set news = "Saved"
+      if length(bad) > 0 {
+        set news = "Saved, but {join(bad, ", ")} will be left out: blocked for safety"
+        if extra.strict {
+          set news = "{news}, or not on the strict list"
+        }
+      }
+      set news_left = 4.0
+      send self.no_question()
+      return
+    }
     if ask_ == "return" {
       send self.no_question()
       send self.put_it_back()
+      return
+    }
+    if ask_ == "trash" {
+      these = [] of whole
+      for k in keys(chosen) {
+        add songs[k].id to these
+      }
+      music.remove_all(these)
+      send self.no_question()
       return
     }
     if ask_ == "sound" {
@@ -2331,6 +2955,11 @@ body Disc {
       set selecting = false
       set chosen = table of whole to truth
     } else {
+      if ask_ == "drop" {
+        set undo_lists = lists
+        set undo_pins = own_pins
+        send self.can_undo("lists", "Deleted \"{group.title}\"")
+      }
       kept = [] of Playlist
       for p in lists {
         if "playlist:{p.id}" == group.key {
@@ -2393,9 +3022,13 @@ body Disc {
   }
 
   // Put the song at 'at' into the player, and leave it paused there unless 'on_' is true.
-  on start(from: real, on_: truth) {
+  on start(from_: real, on_: truth) {
     if at < 0 or at >= length(queue) {
       return
+    }
+    from = from_
+    if from == 0.0 and repeat != "one" {
+      set from = longs[songs[queue[at]].key] else 0.0
     }
     set waiting = false
     set on_radio = false
@@ -2418,6 +3051,9 @@ body Disc {
     }
     if from > 0.5 {
       music.seek(from)
+    }
+    if on_ {
+      send self.tell_hub("play", songs[queue[at]])
     }
     send self.tell_song(false)
     send self.buttons()
@@ -2605,6 +3241,7 @@ body Disc {
     }
     s = songs[index[on_air]]
     set on_air = ""
+    send self.keep_place(s, ended)
     listened = max(0.0, music.position() - jumped)
     if ended {
       set listened = max(0.0, s.seconds - jumped)
@@ -2621,6 +3258,11 @@ body Disc {
     } else if listened < 30.0 or listened < s.seconds * 0.3 {
       set worth = -0.7
       set t.skips = t.skips + 1
+    }
+    if worth == 1.0 {
+      send self.tell_hub("complete", s)
+    } else if worth < 0.0 {
+      send self.tell_hub("skip", s)
     }
     if worth > 0.0 {
       set t.plays = t.plays + 1
@@ -2640,6 +3282,38 @@ body Disc {
     if away {
       send self.tidy()
     }
+  }
+
+  // Hub Connect S hears what is played, if someone wants that. It stays on this phone.
+  on tell_hub(what: text, s: Song) {
+    if extra.hub {
+      told_ = phone.tell("com.stellarhub.hubconnects", "com.stellapp.disc.LISTEN", [
+        "event" to what,
+        "title" to part(s.title, 0, min(120, length(s.title))),
+        "artist" to part(s.artist, 0, min(80, length(s.artist))),
+      ], ["duration" to round(s.seconds), "ts" to clock.now() / 1000])
+      if not told_ and what == "never" {
+        return
+      }
+    }
+  }
+
+  // Podcasts and long mixes go on where they were left, even after other songs.
+  on keep_place(s: Song, ended: truth) {
+    if s.seconds < 1200.0 {
+      return
+    }
+    place = music.position()
+    if has(longs, s.key) {
+      remove longs[s.key]
+    }
+    if not ended and place > 30.0 and place < s.seconds - 30.0 {
+      set longs[s.key] = place
+      if length(longs) > 100 {
+        remove longs[keys(longs)[0]]
+      }
+    }
+    keep("long.json", to_json(longs))
   }
 
   // Save what was heard, and choose new picks. With many songs that takes a moment, so it waits
@@ -2714,6 +3388,10 @@ body Disc {
   on love(n: whole) {
     k = songs[n].key
     if has(hearted, k) {
+      set undo_hearts = hearts
+      if not open {
+        send self.can_undo("hearts", "Removed from Favourites")
+      }
       remove hearted[k]
       kept = [] of text
       for other in hearts {
@@ -2786,6 +3464,8 @@ body Disc {
     if done {
       set news = "Deleted"
       set news_left = 2.0
+      set selecting = false
+      set chosen = table of whole to truth
       send self.load()
     }
   }
@@ -2828,6 +3508,8 @@ body Disc {
       send self.face_rang()
     } else if name == "land" {
       send self.land()
+    } else if name == "wish" {
+      send self.play_asked()
     } else if name == "look" {
       send self.look()
     } else if name == "fade" {
@@ -3627,6 +4309,14 @@ body Disc {
     } else if z.what == "rail" {
       set dragged = "rail"
       send self.rail(y)
+    } else if open and sheet == "" and not on_radio and x > canvas.width() - 30.0 and y > edge_y and y < edge_y + edge_h {
+      set dragged = "loud"
+      if phone.volume() >= 0.0 {
+        set loud = phone.volume()
+      } else if loud == 0.0 {
+        set loud = 1.0
+      }
+      set loud_left = 0.8
     } else if z.what == "fader" {
       // It only moves once it's clear that the page shouldn't.
       set grip = z
@@ -3675,6 +4365,14 @@ body Disc {
       send self.rail(y)
     } else if dragged == "fader" {
       send self.fade_to(x)
+    } else if dragged == "loud" {
+      set loud = max(0.0, min(1.0, loud - dy / max(80.0, edge_h) * 1.2))
+      set loud_left = 0.8
+      if phone.volume() >= 0.0 {
+        phone.set_volume(loud)
+      } else {
+        music.volume(loud)
+      }
     } else if dragged == "slide" {
       set slide = slide + dx
     } else if dragged == "pull" {
@@ -3719,7 +4417,7 @@ body Disc {
     how = dragged
     set dragged = ""
     set letter_ = -1
-    if how == "held" {
+    if how == "held" or how == "loud" {
       return
     }
     if how == "seek" {
@@ -3881,6 +4579,8 @@ body Disc {
       } else {
         set chosen[n] = true
       }
+    } else if what == "hero" and length(star_.songs) > 0 {
+      send self.play_list(star_.songs, false)
     } else if what == "song" or what == "pick" or what == "hero" or what == "hero play" {
       if searching {
         set searching = false
@@ -3925,6 +4625,7 @@ body Disc {
       }
     } else if what == "clear" {
       set clear = not clear
+      set clear_for = 0.0
     } else if what == "queue" {
       set sheet = "queue"
       send self.show_current()
@@ -4011,6 +4712,17 @@ body Disc {
     } else if what == "queue down" and n + 1 < length(queue) {
       send self.swap(n, n + 1)
     } else if what == "queue remove" and n < length(queue) and n != at {
+      set undo_song = queue[n]
+      set undo_at = n
+      set undo_before = -1
+      set undo_after = -1
+      if n > 0 {
+        set undo_before = queue[n - 1]
+      }
+      if n + 1 < length(queue) {
+        set undo_after = queue[n + 1]
+      }
+      send self.can_undo("queue", "Removed from the queue")
       remove queue[n]
       if n < at {
         set at = at - 1
@@ -4265,6 +4977,12 @@ body Disc {
     } else if tool == "fx" and back_to != "" {
       set tool = back_to
       set back_to = ""
+    } else if tour >= 0 {
+      set tour = max(0, tour - 1)
+    } else if gate != "" {
+      send self.act_star("gate", 0)
+    } else if tool == "uplink" {
+      send self.act_uplink("leave uplink", 0)
     } else if tool != "" {
       set tool = ""
     } else if searching {
@@ -4294,8 +5012,8 @@ body Disc {
   }
 
   on typed(letter: text) {
-    if ask_ == "new" or ask_ == "rename" or ask_ == "sound" {
-      if length(entry) < 80 {
+    if ask_ != "" {
+      if length(entry) < 80 or (ask_ == "always" or ask_ == "args") and length(entry) < 600 {
         set entry = "{entry}{letter}"
       }
     } else if typing == "address" {
@@ -4547,7 +5265,11 @@ body Disc {
       if l.page == 0 {
         draw_stars(stars, 0.0, w, h, h, 0.0, space, l)
       }
-      if not allowed {
+      if tour >= 0 {
+        send self.draw_tour(w, h)
+      } else if gate != "" {
+        send self.draw_gate(w, h)
+      } else if not allowed {
         send self.draw_ask(w, h)
       } else if tool == "uplink" {
         send self.draw_uplink(w, h)
@@ -4611,11 +5333,29 @@ body Disc {
       for t in rows {
         set wide_ = max(wide_, wide(t, 13.0, 2, 0.0, l) + 32.0)
       }
+      undoes = undo != "" and undo_news == news
+      extra_ = 0.0
+      if undoes {
+        set extra_ = 66.0
+      }
+      set wide_ = wide_ + extra_
       more = to_real(length(rows) - 1) * 18.0
       y = h - 150.0 - more
       glass((w - wide_) / 2.0, y, wide_, 38.0 + more, 8.0, l.one, 6.0, l.panel, l)
       for i in 0 to length(rows) - 1 {
-        say_middle(rows[i], w / 2.0, y + 10.0 + to_real(i) * 18.0, 13.0, 2, 0.0, l.high, l)
+        say_middle(rows[i], (w - extra_) / 2.0, y + 10.0 + to_real(i) * 18.0, 13.0, 2, 0.0, l.high, l)
+      }
+      if undoes {
+        ux = (w + wide_) / 2.0 - extra_ - 4.0
+        say("UNDO", ux + 12.0, y + 10.0 + more / 2.0, 13.0, 1, 1.5, l.one, l)
+        add Zone {
+          x = ux,
+          y = y - 6.0,
+          w = extra_ + 4.0,
+          h = 50.0 + more,
+          what = "undo",
+          n = 0,
+        } to making
       }
     }
     set zones = making
@@ -4729,9 +5469,36 @@ body Disc {
     top = 56.0 - (scrolls["home"] else 0.0)
     y = top + 18.0
     say("REGULAR PICKS", 16.0, y, 13.0, 1, 3.0, l.one, l)
+    if length(songs) > 0 {
+      star_name = "◈ {upper(hero_modes()[extra.hero])}"
+      if extra.hero_hidden {
+        set star_name = "◈ HERO HIDDEN"
+      }
+      star_x = 26.0 + wide("REGULAR PICKS", 13.0, 1, 3.0, l)
+      star_w = small_tab(star_name, star_x, y - 2.0, l)
+      add Zone {
+        x = star_x - 8.0,
+        y = y - 14.0,
+        w = star_w + 16.0,
+        h = 44.0,
+        what = "star",
+        n = 0,
+      } to making
+      if extra.hero == 7 or extra.hero == 8 {
+        // Another hour, another song.
+        if frames mod 200 == 0 {
+          if date_of(clock.local()).hour != star_hour {
+            send self.choose_star()
+          }
+        }
+      }
+    }
     line_ = "Picked from how you've been listening"
     if heard < 10 {
       set line_ = "Learning your taste. The more you play, the better this gets."
+    }
+    if extra.hero != 0 {
+      set line_ = hero_notes()[extra.hero]
     }
     say_fit(line_, 16.0, y + 18.0, 12.0, 2, 0.4, w - 32.0, l.low, l)
     set y = y + 44.0
@@ -4743,12 +5510,18 @@ body Disc {
       empty_page("◎", "NO MUSIC YET", "Put music files in your Music folder, or pull some in with Uplink.", w / 2.0, y + 40.0, l.one, l)
       set y = y + 240.0
     } else if length(picks) > 0 {
-      n = picks[0]
+      n = star_.song
+      if n < 0 or n >= length(songs) {
+        set n = picks[0]
+      }
       s = songs[n]
       card = min(w - 32.0, 620.0)
       high_ = card / 1.45
       need = "{s.key} {card} {l.name}"
-      if need != hero_for and music.ready(s.id) {
+      if extra.hero_hidden {
+        set high_ = -10.0
+      }
+      if not extra.hero_hidden and need != hero_for and music.ready(s.id) {
         if hero != 0 {
           canvas.forget(hero)
         }
@@ -4771,7 +5544,13 @@ body Disc {
         canvas.draw_on(0)
         set hero_for = need
       }
-      if y + high_ > 40.0 {
+      if y + high_ > 40.0 and not extra.hero_hidden {
+        big_name = s.title
+        small_name = s.artist
+        if star_.title != "" {
+          set big_name = star_.title
+          set small_name = tracks(length(star_.songs))
+        }
         if need == hero_for {
           canvas.picture(hero, 16.0, y, card, high_)
           trim_corners(16.0, y, card, high_, 14.0, l.void, l)
@@ -4780,13 +5559,13 @@ body Disc {
           canvas.fill(faint(l.panel, 0.8))
         }
         glass(16.0, y, card, high_, 14.0, l.one, 14.0, faint(l.void, 0.0), l)
-        rows = rows_of(s.title, 22.0, 5, card - 104.0, 2, l)
+        rows = rows_of(big_name, 22.0, 5, card - 104.0, 2, l)
         base = y + high_ - 16.0
-        say_fit(s.artist, 32.0, base - 20.0, 14.0, 2, 0.4, card - 104.0, l.low, l)
+        say_fit(small_name, 32.0, base - 20.0, 14.0, 2, 0.4, card - 104.0, l.low, l)
         for i in 0 to length(rows) - 1 {
           say(rows[i], 32.0, base - 22.0 - to_real(length(rows) - i) * 27.0, 22.0, 5, 0.2, l.high, l)
         }
-        say(reason, 32.0, base - 42.0 - to_real(length(rows)) * 27.0, 11.0, 1, 2.0, l.ink, l)
+        say_fit(star_.reason, 32.0, base - 42.0 - to_real(length(rows)) * 27.0, 11.0, 1, 2.0, card - 40.0, l.ink, l)
         bx = 16.0 + card - 44.0
         by = y + high_ - 44.0
         round_button(bx, by, 28.0, l)
@@ -4795,7 +5574,19 @@ body Disc {
         } else {
           icon("play_arrow", bx - 16.0, by - 16.0, 32.0, l.void)
         }
-        add Zone { x = 16.0, y = y, w = card, h = high_, what = "hero", n = n } to making
+        if star_.title != "" {
+          add Zone { x = 16.0, y = y, w = card, h = high_, what = "star open", n = 0 } to making
+          add Zone {
+            x = bx - 34.0,
+            y = by - 34.0,
+            w = 68.0,
+            h = 68.0,
+            what = "star play",
+            n = 0,
+          } to making
+        } else {
+          add Zone { x = 16.0, y = y, w = card, h = high_, what = "hero", n = n } to making
+        }
       }
       set y = y + high_ + 10.0
       // Two rows of picks that move sideways.
@@ -5139,12 +5930,28 @@ body Disc {
       add Zone { x = 0.0, y = y, w = w, h = 42.0, what = "tools", n = 0 } to strips
     }
     set y = y + 42.0
-    railed = order != "NEWEST" and length(shown) >= 30
+    top_y = y
+    for i in 0 to length(finds) - 1 {
+      g = finds[i]
+      if y + 60.0 > top and y < bottom {
+        if length(g.songs) > 0 {
+          send self.want(g.songs[0], false)
+          show_art(arts["s{songs[g.songs[0]].art}"] else 0, 16.0, y + 6.0, 48.0, 8.0, l.panel, l)
+        }
+        say_fit(g.title, 76.0, y + 11.0, 15.0, 3, 0.3, w - 110.0, l.high, l)
+        say_fit(g.note, 76.0, y + 34.0, 12.0, 2, 0.4, w - 110.0, l.ink, l)
+        icon("chevron_right", w - 40.0, y + 18.0, 24.0, l.low)
+        add Zone { x = 0.0, y = y, w = w, h = 60.0, what = "found", n = i } to making
+      }
+      set y = y + 60.0
+    }
+    finds_high = y - top_y
+    railed = order != "NEWEST" and length(shown) >= 30 and query == ""
     room = w
     if railed {
       set room = w - 22.0
     }
-    if length(shown) == 0 {
+    if length(shown) == 0 and length(finds) == 0 {
       empty_page("✧", "NO SIGNAL", "Nothing here sounds like \"{query}\".", w / 2.0, y + 30.0, l.one, l)
     }
     first = max(0, floor((top - y) / 64.0))
@@ -5164,7 +5971,7 @@ body Disc {
       }
       add Zone { x = 0.0, y = ry, w = room, h = 64.0, what = "song", n = n } to making
     }
-    set limits["songs"] = max(0.0, 54.0 + to_real(length(shown)) * 64.0 - (bottom - top))
+    set limits["songs"] = max(0.0, 54.0 + finds_high + to_real(length(shown)) * 64.0 - (bottom - top))
     if railed {
       step = min(17.0, (bottom - top - 16.0) / 27.0)
       ry = top + (bottom - top - step * 27.0) / 2.0
@@ -5613,11 +6420,66 @@ body Disc {
         set deep = h - 90.0
       }
       send self.draw_words(n, disc_x - room / 2.0 - 8.0, disc_top, room + 16.0, deep)
+    } else if gone < 1.0 and is_clip(s.id) and not extra.audio_only {
+      send self.draw_film_box(n, disc_x + slide, disc_y + gone * gone * h, room)
     } else if gone < 1.0 {
       send self.draw_disc(n, disc_x + slide, disc_y + gone * gone * h, r)
     }
+    if clear and clear_for < 6.0 and not singing {
+      set clear_for = clear_for + beat
+      say_middle("TAP TO BRING IT BACK  ·  SWIPE TO SKIP", disc_x, low_ - 26.0, 10.0, 0, 1.0, faint(l.high, max(0.0, min(1.0, 6.0 - clear_for))), l)
+    }
+    // Moving a finger along the right edge changes the loudness.
+    set edge_y = disc_top
+    set edge_h = max(80.0, disc_y * 2.0 - disc_top * 2.0)
+    if loud_left > 0.0 {
+      set loud_left = loud_left - beat
+      shade = min(1.0, loud_left * 4.0)
+      canvas.round_box(w - 14.0, edge_y, 8.0, edge_h, 4.0, faint(l.one, 0.18 * shade))
+      full_ = max(8.0, edge_h * loud)
+      canvas.round_box(w - 14.0, edge_y + edge_h - full_, 8.0, full_, 4.0, faint(l.one, shade))
+    }
     send self.draw_controls(n, left, room, low_)
     send self.over(w, h)
+  }
+
+  // A video in place of the disc. A tap makes it large.
+  on draw_film_box(n: whole, x: real, y: real, room: real) {
+    s = songs[n]
+    high_ = room * 9.0 / 16.0
+    left = x - room / 2.0
+    top = y - high_ / 2.0
+    glass(left, top, room, high_, 14.0, l.one, 18.0, canvas.color(0, 0, 0), l)
+    picture = 0
+    if not waiting and rise > 0.5 {
+      set picture = videos.picture()
+    }
+    if picture == 0 {
+      // Until it moves, a picture from it.
+      for c in clips {
+        if c.song == s.id {
+          if not has(stills, c.id) {
+            set stills[c.id] = videos.small(c.id)
+          }
+          set picture = stills[c.id]
+        }
+      }
+    }
+    if picture != 0 {
+      wide_ = to_real(canvas.picture_width(picture))
+      tall = to_real(canvas.picture_height(picture))
+      scale = min((room - 2.0) / max(1.0, wide_), (high_ - 2.0) / max(1.0, tall))
+      canvas.picture(picture, x - wide_ * scale / 2.0, y - tall * scale / 2.0, wide_ * scale, tall * scale)
+      trim_corners(left, top, room, high_, 14.0, l.void, l)
+      glass(left, top, room, high_, 14.0, l.one, 0.0, faint(l.void, 0.0), l)
+    }
+    t = "TAP FOR FULLSCREEN"
+    long = wide(t, 10.0, 0, 0.0, l) + 12.0
+    canvas.box(left + room - long - 14.0, top + high_ - 21.0, long, 19.0, faint(l.void, 0.6))
+    say(t, left + room - long - 8.0, top + high_ - 18.0, 10.0, 0, 0.0, l.high, l)
+    if gone == 0.0 {
+      add Zone { x = left, y = top, w = room, h = high_, what = "watch", n = 0 } to making
+    }
   }
 
   on draw_disc(n: whole, x: real, y: real, r: real) {
@@ -5742,7 +6604,7 @@ body Disc {
     }
     // The clear view only is about the disc, so it makes room while the lyrics are there.
     watched = is_clip(s.id)
-    watch_ = "▶ WATCH"
+    watch_ = "♪ AUDIO ONLY"
     if not watched {
       set watch_ = ""
     }
@@ -5760,13 +6622,13 @@ body Disc {
     }
     canvas.only(left, y - 4.0, room, 40.0)
     if watched {
-      chip(watch_, x, y, false, l.one, l)
+      chip(watch_, x, y, extra.audio_only, l.one, l)
       add Zone {
         x = x,
         y = y - 6.0,
         w = chip_width(watch_, l),
         h = 42.0,
-        what = "watch",
+        what = "audio only",
         n = 0,
       } to making
       set x = x + chip_width(watch_, l) + 8.0
@@ -5893,7 +6755,7 @@ body Disc {
     // The chips at the bottom, in as many rows as they need.
     names = ["FIND ONLINE", "SEARCH", "PASTE", "IMPORT"]
     acts = ["find words", "search words", "paste words", "import words"]
-    if lyrics_are == "ready" {
+    if lyrics_are == "ready" and lyrics.source != "the file" {
       add "REMOVE" to names
       add "remove words" to acts
     }
@@ -6290,6 +7152,9 @@ body Disc {
     } to making
     set y = y + 46.0
     if more_.manual {
+      switch_row("Cover art & tags", "Title, artist and artwork go into the file", extra.tags, y, w, l)
+      add Zone { x = 0.0, y = y, w = w, h = 56.0, what = "x tags", n = 0 } to making
+      set y = y + 58.0
       switch_row("Skip known signals", "Leaves out songs that are in your library already", more_.skip_known, y, w, l)
       add Zone { x = 0.0, y = y, w = w, h = 56.0, what = "skip", n = 0 } to making
       set y = y + 58.0
@@ -6297,6 +7162,19 @@ body Disc {
     switch_row("Play on arrival", "Adds the new tracks to what's playing", more_.play, y, w, l)
     add Zone { x = 0.0, y = y, w = w, h = 56.0, what = "play new", n = 0 } to making
     set y = y + 74.0
+    if more_.manual {
+      set y = y - 10.0
+      say("▶ RAW yt-dlp COMMANDS", 16.0, y, 12.0, 0, 2.0, l.low, l)
+      raw_ = "Go straight to yt-dlp, like --embed-chapters or --sponsorblock-remove music_offtopic"
+      color_a = l.low
+      if extra.args != "" {
+        set raw_ = extra.args
+        set color_a = l.ink
+      }
+      say_fit(raw_, 16.0, y + 20.0, 12.0, 2, 0.2, room, color_a, l)
+      add Zone { x = 0.0, y = y - 10.0, w = w, h = 54.0, what = "x args", n = 0 } to making
+      set y = y + 54.0
+    }
     // Go.
     if link_in(address) != "" {
       glass(16.0, y, room, 56.0, 14.0, l.one, 18.0, l.void, l)
@@ -6735,6 +7613,7 @@ body Disc {
           words_("Smooth change between songs: the next one comes in while the last one goes out."),
           chips_(["OFF", "2S", "4S", "6S", "8S"], "fade", listening.fade / 2),
           switch_("Volume leveling", "Evens out loud and quiet tracks, handy for songs from different places.", "fx even", rack.even),
+          switch_("Play videos as audio only", "Shows the disc instead of the picture, which saves battery", "audio only", extra.audio_only),
           switch_("Bluetooth auto-play", "Goes on playing when your headphones or car connect, while the app is open or in the background.", "bluetooth", listening.bluetooth),
         ],
       } to folds_
@@ -6749,12 +7628,18 @@ body Disc {
         rows = [switch_("Real sound bars", "The bars follow the actual music. Android calls the permission microphone, but only this app's own sound is read.", "bars", more_.bars)],
       } to folds_
     } else if config == "UPLINK" {
+      waits = ""
+      if extra.wifi {
+        set waits = "Wi-Fi only"
+      }
       add Fold {
         name = "DOWNLOADS",
-        value = "",
+        value = waits,
         is_open = true,
         rows = [
           link_to("Open Uplink", "Get songs from links", "uplink", 0),
+          switch_("Wi-Fi only", "Downloads wait until you're on Wi-Fi, so they don't use mobile data", "x wifi", extra.wifi),
+          switch_("Let assistants start downloads", "When Stella (StellAI) or another app asks Uplink for a song, get it straight away. Off: Uplink opens filled in, and you tap TRANSMIT. Any app on this phone can ask.", "x assist", extra.assist),
           chips_(["UPDATE yt-dlp"], "update engine", -1),
         ],
       } to folds_
@@ -6765,6 +7650,22 @@ body Disc {
         rows = [
           words_("Helps if YouTube thinks you're a bot. Only its cookies are kept, locked on your phone, never your password. A spare account is safest: Google can flag accounts that download a lot."),
           chips_([account_words(signed_in)], "sign in", -1),
+          link_to("Import cookies.txt", "A file from a browser where you're signed in, if signing in here doesn't work", "x cookies", 0),
+        ],
+      } to folds_
+      always_ = "Go along with every download and live feed, like --embed-chapters"
+      if extra.always != "" {
+        set always_ = extra.always
+      }
+      add Fold {
+        name = "ENGINE ROOM · FOR TINKERERS",
+        value = "",
+        is_open = true,
+        rows = [
+          switch_("Nightly yt-dlp updates", "Brings fixes for YouTube days earlier. Counts the next time you tap UPDATE yt-dlp.", "x nightly", extra.nightly),
+          switch_("Strict yt-dlp options", "Only well-known, safe options are used from what you write yourself. Off: only those that run programs or get in the way are blocked.", "x strict", extra.strict),
+          switch_("Solver scripts from GitHub", "A way out for when YouTube changes its locks. Off: what's built into yt-dlp is used, and nothing more is downloaded.", "x helpers", extra.helpers),
+          link_to("Always-on yt-dlp options", always_, "x always", 0),
         ],
       } to folds_
     } else if config == "ARCHIVE" {
@@ -6785,6 +7686,8 @@ body Disc {
         rows = [
           link_to("Save a backup", "Playlists, favourites, plays, lyrics, changed info, stations and settings in one file. Not the songs, and not your YouTube sign-in.", "backup out", 0),
           link_to("Restore a backup", "From this app or from the first Stellar Disc. Songs are found by name, also on a new phone.", "backup in", 0),
+          link_to("Move to a new phone", "Sends your music, videos, playlists and settings over Wi-Fi", "move out", 0),
+          link_to("Receive from your old phone", "Scan the code that Stellar Disc S shows over there", "move in", 0),
           link_to("Import a playlist", "An .m3u file from another music app or a computer", "m3u in", 0),
         ],
       } to folds_
@@ -6834,8 +7737,16 @@ body Disc {
         is_open = true,
         rows = [words_("Version {version_}, made in Perigree. The first Stellar Disc goes on next to it until this one can do everything.")],
       } to folds_
+      add Fold {
+        name = "OTHER APPS",
+        value = "",
+        is_open = true,
+        rows = [switch_("Share with Hub Connect S", "Tells Stellar Hub's app on this phone which songs you play, finish or skip, so your resident learns your taste. Only title, artist and length, and nothing leaves the phone from here.", "x hub", extra.hub)],
+      } to folds_
       rows = [
         link_to("Gestures & tips", "Every swipe, tap and shortcut in one list", "config", 5),
+        link_to("What's new", "What this version brought", "whats new", 0),
+        link_to("Show the welcome tour again", "", "tour again", 0),
         link_to("Credits", "Responsible use, licenses, and whose photos these are", "config", 6),
       ]
       if closed_why != "" {
@@ -7376,6 +8287,20 @@ body Disc {
       if band.country != "" {
         set place = "● {upper(country_name)}"
       }
+      if phone.country() != "" and (band.country == "" or band.country == phone.country()) {
+        close_by = "◎ NEAR ME · {phone.country()}"
+        nx = 16.0
+        chip(close_by, nx, y, band.country == phone.country(), l.one, l)
+        add Zone {
+          x = nx,
+          y = y - 6.0,
+          w = chip_width(close_by, l),
+          h = 42.0,
+          what = "near me",
+          n = 0,
+        } to head
+        set y = y + 38.0
+      }
       names = ["ALL", "RADIO BROWSER", "SOMAFM", "ICECAST", place]
       for z in chip_strip(names, lit, "source", scrolls["sources"] else 0.0, y, l) {
         if z.n == 4 {
@@ -7501,18 +8426,18 @@ body Disc {
   on draw_add(left: real, y: real, w: real) {
     neon("ADD A STATION", left + 20.0, y + 26.0, 18.0, w, l.one, l)
     say_fit("A stream's link, or a .pls or .m3u link from its website.", left + 20.0, y + 54.0, 12.0, 2, 0.3, w - 40.0, l.low, l)
-    keys_ = ["address of a station", "name of a station"]
-    hints = ["https://… or http://…", "Name (optional)"]
-    for i in 0 to 1 {
+    keys_ = ["address of a station", "name of a station", "logo of a station"]
+    hints = ["https://… or http://…", "Name (optional)", "Logo link, https (optional)"]
+    for i in 0 to 2 {
       fy = y + 82.0 + to_real(i) * 52.0
       input(typed_in[keys_[i]] else "", hints[i], typing == keys_[i], left + 20.0, fy, w - 40.0, time, l)
       add Zone { x = left + 20.0, y = fy, w = w - 40.0, h = 46.0, what = "type add", n = i } to making
     }
-    say_fit(trouble_, left + 20.0, y + 188.0, 12.0, 2, 0.3, w - 40.0, l.red, l)
-    for z in chip_zones(["SAVE & PLAY", "SAVE"], "add it", [1, 0], left + 20.0, y + 216.0, w - 40.0, l) {
+    say_fit(trouble_, left + 20.0, y + 240.0, 12.0, 2, 0.3, w - 40.0, l.red, l)
+    for z in chip_zones(["SAVE & PLAY", "SAVE"], "add it", [1, 0], left + 20.0, y + 268.0, w - 40.0, l) {
       add z to making
     }
-    used = chips_at(["SAVE & PLAY", "SAVE"], 0, left + 20.0, y + 216.0, w - 40.0, l)
+    used = chips_at(["SAVE & PLAY", "SAVE"], 0, left + 20.0, y + 268.0, w - 40.0, l)
     if used < 0.0 {
       return
     }
@@ -7551,7 +8476,11 @@ body Disc {
     icon("arrow_back", 16.0, 20.0, 24.0, l.high)
     neon("SWAP", 52.0, 8.0, 22.0, w, l.one, l)
     t = "send or receive a playlist"
-    if swapping == "share" {
+    if swapping == "share" and move_ {
+      set t = "move to a new phone · {swap_list.note}"
+    } else if swapping == "move" {
+      set t = "{lower(swap_list.title)}"
+    } else if swapping == "share" {
       set t = "sharing · {swap_list.title}"
     } else if swapping == "review" or swapping == "moving" or swapping == "done" {
       set t = "receiving · {swap_list.title}"
@@ -7563,6 +8492,8 @@ body Disc {
       send self.draw_share(w, bottom, h)
     } else if swapping == "review" or swapping == "moving" or swapping == "done" {
       send self.draw_items(w, bottom, h)
+    } else if swapping == "move" {
+      send self.draw_move(w, bottom, h)
     } else if swapping == "scan" {
       send self.draw_scan(w, bottom, h)
     } else if swapping == "join" or swapping == "trouble" {
@@ -7761,21 +8692,23 @@ body Disc {
     if swap_near {
       set lit = 0
     }
-    for z in chip_zones(["NEARBY", "LINKS"], "share how", [0, 1], 16.0, y, w - 32.0, l) {
-      add z to making
-    }
-    used = chips_at(["NEARBY", "LINKS"], lit, 16.0, y, w - 32.0, l)
     t = ".M3U"
-    chip(t, w - 16.0 - chip_width(t, l), y, false, l.one, l)
-    add Zone {
-      x = w - 16.0 - chip_width(t, l),
-      y = y - 6.0,
-      w = chip_width(t, l),
-      h = 42.0,
-      what = "share m3u",
-      n = 0,
-    } to making
-    set y = y + used + 10.0
+    if not move_ {
+      for z in chip_zones(["NEARBY", "LINKS"], "share how", [0, 1], 16.0, y, w - 32.0, l) {
+        add z to making
+      }
+      used = chips_at(["NEARBY", "LINKS"], lit, 16.0, y, w - 32.0, l)
+      chip(t, w - 16.0 - chip_width(t, l), y, false, l.one, l)
+      add Zone {
+        x = w - 16.0 - chip_width(t, l),
+        y = y - 6.0,
+        w = chip_width(t, l),
+        h = 42.0,
+        what = "share m3u",
+        n = 0,
+      } to making
+      set y = y + used + 10.0
+    }
     side = min(300.0, w - 80.0)
     words = ""
     tracks_ = [] of Track
@@ -7800,7 +8733,11 @@ body Disc {
         say_middle("YOU ARE {upper(callsign)}", middle, y, 11.0, 0, 2.0, l.ink, l)
       }
       set y = y + 24.0
-      for row in rows_of("On the other device: SWAP, then scan this, or tap the name it finds and type the code. You both need the same Wi-Fi, or they join your hotspot. Keep this page open until it's done.", 13.0, 2, w - 56.0, 6, l) {
+      help = "On the other device: SWAP, then scan this, or tap the name it finds and type the code. You both need the same Wi-Fi, or they join your hotspot. Keep this page open until it's done."
+      if move_ {
+        set help = "On the new phone: Settings → Archive → Receive from your old phone, then scan this. Both need the same Wi-Fi. The new phone picks what to bring and checks its room first. Playlists, favourites, play counts and settings come too. Keep this page open until it's done."
+      }
+      for row in rows_of(help, 13.0, 2, w - 56.0, 9, l) {
         say_middle(row, middle, y, 13.0, 2, 0.2, l.low, l)
         set y = y + 19.0
       }
@@ -7933,6 +8870,165 @@ body Disc {
     say_middle("Only allow it if that's your friend's name.", w / 2.0, y + 92.0, 12.0, 2, 0.2, l.low, l)
     chip_middle("DENY", w / 2.0 - 70.0, y + 136.0, false, l)
     chip_middle("ALLOW", w / 2.0 + 70.0, y + 136.0, true, l)
+  }
+
+  // The new phone chooses what comes along.
+  on draw_move(w: real, bottom: real, h: real) {
+    top = 64.0
+    room = w - 32.0
+    by = bottom - 66.0
+    until = by - 10.0
+    canvas.only(0.0, top, w, max(0.0, until - top))
+    y = top + 8.0 - (scrolls["swap"] else 0.0)
+    begin_ = y
+    need = move_load.need
+    fits = need <= move_room
+    picked = move_load.songs + move_load.films
+    color = l.one
+    if not fits {
+      set color = l.red
+    }
+    label("ROOM ON THIS PHONE", y, l)
+    set y = y + 24.0
+    canvas.round_box(16.0, y, room, 22.0, 6.0, faint(l.low, 0.3))
+    much = min(1.0, to_real(need) / to_real(max(1, move_room)))
+    if much > 0.0 {
+      canvas.round_box(16.0, y, max(8.0, room * much), 22.0, 6.0, color)
+    }
+    set y = y + 30.0
+    say_fit("{bytes_text(need)} of {bytes_text(move_room)} that are free, with 1 GB to spare", 16.0, y, 12.0, 2, 0.2, room, l.low, l)
+    set y = y + 20.0
+    say_fit("{move_load.songs} songs, {move_load.films} videos · {time_text(need)} on home Wi-Fi", 16.0, y, 13.0, 3, 0.2, room, l.high, l)
+    set y = y + 20.0
+    t = "{length(items)} files to choose from"
+    if move_load.here > 0 {
+      set t = "{move_load.here} already on this phone, left out · {move_load.fresh} new"
+    }
+    say_fit(t, 16.0, y, 12.0, 2, 0.2, room, l.low, l)
+    set y = y + 20.0
+    if not fits {
+      say_fit("Short by {bytes_text(need - move_room)}. Untick some, or use FIT below.", 16.0, y, 13.0, 4, 0.2, room, l.red, l)
+      set y = y + 22.0
+    }
+    set y = y + 14.0
+    fresh_ = [] of Zone
+    label("QUICK PICK", y, l)
+    set y = y + 22.0
+    for z in chip_zones(["ALL", "♪ MUSIC", "▶ VIDEOS", "NONE"], "move pick", [0, 1, 2, 3], 16.0, y, room, l) {
+      add z to fresh_
+    }
+    set y = y + chips_at(["ALL", "♪ MUSIC", "▶ VIDEOS", "NONE"], -1, 16.0, y, room, l) + 12.0
+    label("FIT TO SPACE", y, l)
+    set y = y + 22.0
+    firsts = ["MUSIC FIRST", "VIDEOS FIRST", "FAVOURITES FIRST"]
+    for z in chip_zones(firsts, "move first", [0, 1, 2], 16.0, y, room, l) {
+      add z to fresh_
+    }
+    set y = y + chips_at(firsts, move_first, 16.0, y, room, l)
+    set t = "FIT {bytes_text(move_room)} BY {firsts[move_first]}"
+    for z in chip_zones([t], "move fit", [0], 16.0, y, room, l) {
+      add z to fresh_
+    }
+    set y = y + chips_at([t], -1, 16.0, y, room, l)
+    for row in rows_of("Fills the free room in that order, most played first.", 12.0, 2, room, 2, l) {
+      say(row, 16.0, y, 12.0, 2, 0.2, l.low, l)
+      set y = y + 17.0
+    }
+    set y = y + 10.0
+    switch_row("Bring playlists, favourites & settings", "Also play counts and lyrics. Tiny.", move_bring, y, w, l)
+    add Zone { x = 0.0, y = y, w = w, h = 56.0, what = "move bring", n = 0 } to fresh_
+    set y = y + 70.0
+    label("CHOOSE BY", y, l)
+    set y = y + 22.0
+    for z in chip_zones(["ALBUMS", "ARTISTS", "PLAYLISTS"], "move by", [0, 1, 2], 16.0, y, room, l) {
+      add z to fresh_
+    }
+    set y = y + chips_at(["ALBUMS", "ARTISTS", "PLAYLISTS"], move_by, 16.0, y, room, l) + 8.0
+    for g in 0 to length(move_groups) - 1 {
+      p = move_groups[g]
+      if y + 54.0 > top and y < until {
+        glass(16.0, y, room, 50.0, 10.0, faint(l.one, 0.4), 0.0, faint(l.panel, 0.8), l)
+        on_ = move_load.ticked[g]
+        able = move_load.open_[g]
+        tick_box_at(26.0, y + 14.0, on_ > 0 and on_ == able, on_ > 0, l)
+        say_fit(p.name, 60.0, y + 8.0, 14.0, 3, 0.2, room - 90.0, l.high, l)
+        set t = "{on_} of {able} ticked · {bytes_text(move_load.sizes[g])}"
+        if able < length(p.songs) {
+          set t = "{t} · {length(p.songs) - able} already here"
+        }
+        say_fit(t, 60.0, y + 28.0, 11.0, 2, 0.2, room - 90.0, l.low, l)
+        sign_ = "keyboard_arrow_down"
+        if (move_open[g] else false) {
+          set sign_ = "keyboard_arrow_up"
+        }
+        icon(sign_, w - 48.0, y + 13.0, 24.0, l.low)
+        add Zone { x = 56.0, y = y, w = w - 72.0, h = 50.0, what = "move open", n = g } to fresh_
+        add Zone { x = 16.0, y = y, w = 40.0, h = 50.0, what = "move party", n = g } to fresh_
+      }
+      set y = y + 56.0
+      if (move_open[g] else false) {
+        for n in p.songs {
+          if y + 44.0 > top and y < until {
+            i = items[n]
+            here_ = i.match == "have"
+            if not here_ {
+              tick_box_at(40.0, y + 10.0, i.picked, false, l)
+              add Zone { x = 16.0, y = y, w = room, h = 44.0, what = "move item", n = n } to fresh_
+            }
+            name = i.track.title
+            if is_film_file(i.track.file) {
+              set name = "▶ {name}"
+            }
+            color_ = l.high
+            set t = "{i.track.artist} · {bytes_text(i.track.size)}"
+            if here_ {
+              set color_ = l.low
+              set t = "already on this phone"
+            } else if i.match == "maybe" {
+              set t = "{i.track.artist} · you may have this one · {bytes_text(i.track.size)}"
+            }
+            say_fit(name, 74.0, y + 4.0, 13.0, 2, 0.2, room - 74.0, color_, l)
+            say_fit(t, 74.0, y + 22.0, 11.0, 2, 0.2, room - 74.0, l.low, l)
+          }
+          set y = y + 44.0
+        }
+        set y = y + 6.0
+      }
+    }
+    set limits["swap"] = max(0.0, y - begin_ + 20.0 - (until - top))
+    set scrolls["swap"] = min(scrolls["swap"] else 0.0, limits["swap"])
+    canvas.everywhere()
+    for z in fresh_ {
+      if z.y + z.h > top and z.y < until {
+        up = max(0.0, top - z.y)
+        add Zone {
+          x = z.x,
+          y = z.y + up,
+          w = z.w,
+          h = min(z.h, until - z.y) - up,
+          what = z.what,
+          n = z.n,
+        } to making
+      }
+    }
+    head = [] of Zone
+    set t = "MOVE {picked} FILES · {bytes_text(need)} ▶"
+    how = "full"
+    what = "move go"
+    if picked == 0 and move_bring {
+      set t = "BRING PLAYLISTS & SETTINGS ONLY ▶"
+    } else if picked == 0 {
+      set t = "NOTHING SELECTED"
+      set how = "off"
+      set what = ""
+    } else if not fits {
+      set t = "WON'T FIT · UNTICK {bytes_text(need - move_room)}"
+      set how = "off"
+      set what = ""
+    }
+    big_button(t, how, 16.0, by, room, l.one, l)
+    add Zone { x = 16.0, y = by, w = room, h = 56.0, what = what, n = 0 } to head
+    send self.swap_edges(w, top, until, h, head)
   }
 
   on draw_items(w: real, bottom: real, h: real) {
@@ -8102,9 +9198,9 @@ body Disc {
       set tall = min(h - 60.0, 620.0)
       need = 80.0 + to_real(length(hidden_folders)) * 48.0
       if sheet != "hidden" {
-        set need = 366.0 + to_real(length(lists)) * 48.0
+        set need = 414.0 + to_real(length(lists)) * 48.0
         if sheet == "song" {
-          set need = need + 174.0
+          set need = need + 126.0
         }
         if in_group and starts(group.key, "playlist:") and not open {
           set need = need + 48.0
@@ -8113,6 +9209,12 @@ body Disc {
       set tall = min(tall, need)
     } else if sheet == "clip" {
       set tall = 380.0
+    } else if sheet == "star" {
+      set tall = min(h - 60.0, 700.0)
+    } else if sheet == "whats new" {
+      set tall = min(h - 60.0, 640.0)
+    } else if sheet == "crash" {
+      set tall = 290.0
     } else if sheet == "edit" {
       set tall = 456.0
     } else if sheet == "match" {
@@ -8123,7 +9225,7 @@ body Disc {
         set tall = 340.0
       }
     } else if sheet == "add station" {
-      set tall = 300.0
+      set tall = 352.0
     } else if sheet == "country" {
       set tall = min(h - 60.0, 620.0)
     } else if sheet == "sleep" {
@@ -8147,6 +9249,12 @@ body Disc {
       send self.draw_menu(left, y, wide_, h)
     } else if sheet == "clip" {
       send self.draw_held(left, y, wide_)
+    } else if sheet == "star" {
+      send self.draw_star(left, y, wide_, h)
+    } else if sheet == "whats new" {
+      send self.draw_news(left, y, wide_, h)
+    } else if sheet == "crash" {
+      send self.draw_crash(left, y, wide_)
     } else if sheet == "edit" {
       send self.draw_edit(left, y, wide_)
     } else if sheet == "match" {
@@ -8179,6 +9287,11 @@ body Disc {
       canvas.box(left + 16.0, ty + 20.0, one * to_real(at), 6.0, between(l.panel, l.low, 0.5))
       canvas.box(left + 16.0 + one * to_real(at), ty + 20.0, max(2.0, one), 6.0, l.one)
       set ty = ty + 34.0
+      for row in rows_of("Keeps the last 50 played. Each new song drops the oldest and deals a fresh one onto the end.", 11.0, 2, w - 46.0, 2, l) {
+        say(row, left + 16.0, ty, 11.0, 2, 0.3, l.low, l)
+        set ty = ty + 15.0
+      }
+      set ty = ty + 4.0
     }
     say_fit("Use the arrows to reorder, ✕ to remove.", left + 16.0, ty, 12.0, 2, 0.4, w - 32.0, l.low, l)
     top = ty + 24.0
@@ -8234,6 +9347,264 @@ body Disc {
   }
 
   // Things to do with a song or with several, one below the other.
+  // The turbine on the way into Uplink and out of it. A tap goes on at once.
+  on draw_gate(w: real, h: real) {
+    set gate_time = gate_time + beat
+    ready = engine == "ready" or engine == "missing"
+    up = gate == "up"
+    busy = 0
+    for j in jobs {
+      if active(j.state) {
+        set busy = busy + 1
+      }
+    }
+    lines = [] of text
+    aim_ = 0.0
+    title = "SPOOLING UP"
+    if up {
+      add "> IGNITION" to lines
+      set aim_ = min(0.35, gate_time * 0.7)
+      if gate_time > 0.5 {
+        add "> LOADING YT-DLP CORE" to lines
+        set aim_ = min(0.65, 0.35 + (gate_time - 0.5) * 0.6)
+      }
+      if gate_time > 1.0 and not ready {
+        add "> UNPACKING THE ENGINE. ONLY THE FIRST TIME." to lines
+      }
+      if gate_time > 1.0 and ready {
+        if engine == "ready" {
+          add "> FFMPEG ONLINE" to lines
+          t = "> ENGINES HOT"
+          if version != "" {
+            set t = "{t}  ·  yt-dlp {version}"
+          }
+          add t to lines
+        } else {
+          add "> ENGINE FAULT: DOWNLOADS MAY NOT WORK" to lines
+          add "> CONTINUING ANYWAY" to lines
+        }
+        set aim_ = min(1.0, heat + beat * 0.8)
+      }
+      if gate_time > 1.9 and ready {
+        send self.act_star("gate", 0)
+      }
+    } else {
+      set title = "COOLING DOWN"
+      add "> THROTTLE TO IDLE" to lines
+      set aim_ = max(0.6, 1.0 - gate_time * 0.8)
+      if busy > 0 {
+        if gate_time > 0.5 {
+          s_ = "S"
+          if busy == 1 {
+            set s_ = ""
+          }
+          add "> {busy} DOWNLOAD{s_} STILL IN FLIGHT" to lines
+          add "> ENGINES IDLE IN THE BACKGROUND, OFF WHEN THEY LAND" to lines
+          set aim_ = 0.45
+        }
+      } else {
+        if gate_time > 0.5 {
+          add "> VENTING HEAT" to lines
+          set aim_ = max(0.25, 0.6 - (gate_time - 0.5) * 0.7)
+        }
+        if gate_time > 1.0 {
+          add "> PARKING YT-DLP" to lines
+          add "> ENGINES OFFLINE  ·  PLAYER ONLY" to lines
+          set aim_ = max(0.0, 0.25 - (gate_time - 1.0) * 0.5)
+        }
+      }
+      if gate_time > 1.8 {
+        send self.act_star("gate", 0)
+      }
+    }
+    set heat = aim_
+    set blades = blades + heat * heat * 900.0 * beat
+    if blades > 3600.0 {
+      set blades = blades - 3600.0
+    }
+    size = min(220.0, h * 0.38)
+    y = max(16.0 + size / 2.0, h * 0.34)
+    turbine(w / 2.0, y, size / 2.0, heat, blades, not up, l)
+    color = between(hex(5220607), between(l.one, hex(16743982), 0.5), heat)
+    set y = y + size / 2.0 + 24.0
+    say_middle(title, w / 2.0, y, 22.0, 1, 4.0, color, l)
+    say_middle("UPLINK ENGINES", w / 2.0, y + 32.0, 11.0, 0, 3.0, l.low, l)
+    set y = y + 66.0
+    for line in lines {
+      for row in rows_of(line, 12.0, 0, w - 64.0, 2, l) {
+        say(row, 32.0, y, 12.0, 0, 0.0, l.high, l)
+        set y = y + 18.0
+      }
+    }
+    add Zone { x = 0.0, y = 0.0, w = w, h = h, what = "gate", n = 0 } to making
+    send self.finish(w, h)
+  }
+
+  on draw_tour(w: real, h: real) {
+    pages = tour_pages()
+    p = pages[max(0, min(length(pages) - 1, tour))]
+    middle = w / 2.0
+    say("SKIP", w - 28.0 - wide("SKIP", 14.0, 0, 2.0, l), 30.0, 14.0, 0, 2.0, l.low, l)
+    add Zone { x = w - 100.0, y = 10.0, w = 100.0, h = 60.0, what = "tour skip", n = 0 } to making
+    y = max(80.0, h * 0.24)
+    canvas.glow(middle, y + 44.0, 110.0, faint(l.one, 0.25))
+    say_middle(p.sign, middle, y, 72.0, 1, 0.0, l.one, l)
+    set y = y + 116.0
+    for row in rows_of(p.title, 20.0, 1, w - 56.0, 3, l) {
+      say_middle(row, middle, y, 20.0, 1, 2.0, l.one, l)
+      set y = y + 28.0
+    }
+    set y = y + 8.0
+    for row in rows_of(p.words, 15.0, 2, min(420.0, w - 56.0), 9, l) {
+      say_middle(row, middle, y, 15.0, 2, 0.2, l.high, l)
+      set y = y + 23.0
+    }
+    x = middle - (22.0 + to_real(length(pages) - 1) * 16.0) / 2.0
+    for i in 0 to length(pages) - 1 {
+      long = 8.0
+      color = faint(l.low, 0.4)
+      if i == tour {
+        set long = 22.0
+        set color = l.one
+      }
+      canvas.round_box(x, h - 130.0, long, 8.0, 4.0, color)
+      set x = x + long + 8.0
+    }
+    t = "NEXT ▶"
+    if tour == length(pages) - 1 {
+      set t = "LAUNCH ▶"
+    }
+    wide_ = min(w - 56.0, 360.0)
+    glass(middle - wide_ / 2.0, h - 96.0, wide_, 54.0, 14.0, l.one, 16.0, faint(l.panel, 0.8), l)
+    say_middle(t, middle, h - 80.0, 15.0, 1, 4.0, l.one, l)
+    add Zone {
+      x = middle - wide_ / 2.0,
+      y = h - 96.0,
+      w = wide_,
+      h = 54.0,
+      what = "tour next",
+      n = 0,
+    } to making
+    send self.finish(w, h)
+  }
+
+  on draw_news(left: real, y: real, w: real, h: real) {
+    say("WHAT'S NEW // v{trim(files.packed("version.txt") else "")}", left + 20.0, y + 30.0, 14.0, 1, 2.0, l.one, l)
+    top = y + 60.0
+    canvas.only(left, top, w, h - top)
+    ry = top - (scrolls["sheet"] else 0.0)
+    for line in whats_new() {
+      if starts(line, "•") {
+        for row in rows_of(line, 14.0, 2, w - 44.0, 4, l) {
+          say(row, left + 20.0, ry, 14.0, 2, 0.2, l.high, l)
+          set ry = ry + 20.0
+        }
+        set ry = ry + 6.0
+      } else {
+        say(line, left + 20.0, ry + 6.0, 12.0, 1, 2.0, l.ink, l)
+        set ry = ry + 30.0
+      }
+    }
+    chip("GOT IT", left + 20.0, ry + 6.0, true, l.one, l)
+    add Zone {
+      x = left + 20.0,
+      y = ry,
+      w = chip_width("GOT IT", l),
+      h = 42.0,
+      what = "shade",
+      n = 0,
+    } to making
+    canvas.everywhere()
+    set limits["sheet"] = max(0.0, ry + 60.0 + (scrolls["sheet"] else 0.0) - h)
+  }
+
+  on draw_crash(left: real, y: real, w: real) {
+    say("IT CLOSED BY ITSELF", left + 20.0, y + 30.0, 14.0, 1, 3.0, l.red, l)
+    ry = y + 62.0
+    for row in rows_of("Sorry about that. This is what your phone said about the last time:", 14.0, 2, w - 40.0, 3, l) {
+      say(row, left + 20.0, ry, 14.0, 2, 0.2, l.high, l)
+      set ry = ry + 20.0
+    }
+    set ry = ry + 6.0
+    for row in rows_of(closed_why, 12.0, 0, w - 40.0, 4, l) {
+      say(row, left + 20.0, ry, 12.0, 0, 0.0, l.low, l)
+      set ry = ry + 17.0
+    }
+    set ry = ry + 12.0
+    names = ["REPORT ON GITHUB", "COPY", "DISMISS"]
+    acts = ["report", "closed", "shade"]
+    x = left + 20.0
+    for i in 0 to 2 {
+      wide_ = chip_width(names[i], l)
+      if x + wide_ > left + w - 16.0 {
+        set x = left + 20.0
+        set ry = ry + 40.0
+      }
+      chip(names[i], x, ry, i == 0, l.one, l)
+      add Zone { x = x, y = ry - 5.0, w = wide_, h = 40.0, what = acts[i], n = 0 } to making
+      set x = x + wide_ + 8.0
+    }
+  }
+
+  // What the large card shows.
+  on draw_star(left: real, y: real, w: real, h: real) {
+    say("HERO SHOWS", left + 20.0, y + 30.0, 14.0, 1, 3.0, l.one, l)
+    top = y + 60.0
+    canvas.only(left, top, w, h - top)
+    ry = top - (scrolls["sheet"] else 0.0)
+    fresh_ = [] of Zone
+    names = hero_modes()
+    for i in 0 to 9 {
+      color = l.high
+      mark_ = "○"
+      if i == extra.hero {
+        set color = l.one
+        set mark_ = "◉"
+      }
+      say(mark_, left + 20.0, ry + 8.0, 15.0, 0, 0.0, color, l)
+      say(names[i], left + 44.0, ry + 7.0, 16.0, 3, 0.2, color, l)
+      say_fit(hero_notes()[i], left + 44.0, ry + 30.0, 12.0, 2, 0.3, w - 64.0, l.low, l)
+      add Zone { x = left, y = ry, w = w, h = 54.0, what = "star mode", n = i } to fresh_
+      set ry = ry + 56.0
+    }
+    if extra.hero == 9 {
+      titles = [] of text
+      numbers = [] of whole
+      lit = -1
+      for i in 0 to length(own) - 1 {
+        if length(own[i].songs) > 0 {
+          if own[i].key == extra.hero_list {
+            set lit = length(titles)
+          }
+          add own[i].title to titles
+          add i to numbers
+        }
+      }
+      if length(titles) == 0 {
+        say("Make a playlist first.", left + 44.0, ry, 12.0, 2, 0.3, l.low, l)
+        set ry = ry + 26.0
+      } else {
+        for z in chip_zones(titles, "star list", numbers, left + 44.0, ry, w - 64.0, l) {
+          add z to fresh_
+        }
+        set ry = ry + chips_at(titles, lit, left + 44.0, ry, w - 64.0, l) + 10.0
+      }
+    }
+    say("Hide the hero card", left + 20.0, ry + 8.0, 15.0, 3, 0.3, l.high, l)
+    say_fit("The picks row stays. Open this again to bring the card back.", left + 20.0, ry + 31.0, 12.0, 2, 0.3, w - 110.0, l.low, l)
+    toggle_at(left + w - 68.0, ry + 15.0, extra.hero_hidden, l)
+    add Zone { x = left, y = ry, w = w, h = 56.0, what = "star hide", n = 0 } to fresh_
+    set ry = ry + 60.0
+    canvas.everywhere()
+    set limits["sheet"] = max(0.0, ry + (scrolls["sheet"] else 0.0) + 16.0 - h)
+    for z in fresh_ {
+      if z.y + z.h > top {
+        up = max(0.0, top - z.y)
+        add Zone { x = z.x, y = z.y + up, w = z.w, h = z.h - up, what = z.what, n = z.n } to making
+      }
+    }
+  }
+
   // What can be done with a video.
   on draw_held(left: real, y: real, w: real) {
     if held_clip < 0 or held_clip >= length(films) {
@@ -8317,8 +9688,12 @@ body Disc {
       set acts = ["menu heart", "menu next", "menu last", "menu pin", "menu edit"]
     } else if sheet == "many" {
       say("{length(chosen)} SELECTED", left + 20.0, y + 30.0, 14.0, 1, 3.0, l.one, l)
-      set names = ["Play these", "Shuffle these", "Add to queue", "♥ Add to Favourites"]
-      set acts = ["many play", "many mix", "many queue", "many heart"]
+      gone_ = "Delete {length(chosen)} from phone"
+      if not on_phone() {
+        set gone_ = "Move {length(chosen)} to the trash"
+      }
+      set names = ["Play these", "Shuffle these", "Add to queue", "♥ Add to Favourites", gone_]
+      set acts = ["many play", "many mix", "many queue", "many heart", "many delete"]
     } else {
       say("HIDDEN FOLDERS", left + 20.0, y + 30.0, 14.0, 1, 3.0, l.one, l)
       for i in 0 to length(hidden_folders) - 1 {
@@ -8376,7 +9751,7 @@ body Disc {
       }
       if ry + 48.0 > top and ry < h {
         color = l.high
-        if acts[i] == "take out" or acts[i] == "menu delete" {
+        if acts[i] == "take out" or acts[i] == "menu delete" or acts[i] == "many delete" {
           set color = l.red
         } else if acts[i] == "put new" {
           set color = l.one
@@ -8589,10 +9964,22 @@ body Disc {
     } else if ask_ == "return" {
       set title = "RESTORE BACKUP"
       set yes = "RESTORE"
+    } else if ask_ == "always" {
+      set title = "ALWAYS-ON OPTIONS"
+      set yes = "SAVE"
+    } else if ask_ == "args" {
+      set title = "RAW COMMANDS"
+      set yes = "SAVE"
+    } else if ask_ == "trash" {
+      set title = "DELETE FILES"
+      set yes = "DELETE"
     }
     neon(title, x + 20.0, y + 18.0, 18.0, wide_ - 40.0, l.one, l)
-    if ask_ == "drop" or ask_ == "return" {
+    if ask_ == "drop" or ask_ == "return" or ask_ == "trash" {
       question = "Delete \"{group.title}\"? The tracks stay in your library."
+      if ask_ == "trash" {
+        set question = "{length(chosen)} files go to the trash."
+      }
       if ask_ == "return" {
         set question = "Its settings replace yours. Playlists, favourites and plays are added to what's here."
         if on_phone() and not videos.allowed() {
@@ -8613,6 +10000,8 @@ body Disc {
         hint = "Playlist name"
         if ask_ == "sound" {
           set hint = "My sound"
+        } else if ask_ == "always" or ask_ == "args" {
+          set hint = "--option value …"
         }
         say(hint, x + 34.0, y + 71.0, 14.0, 0, 0.0, l.low, l)
       }
@@ -8622,7 +10011,7 @@ body Disc {
       }
     }
     color = l.one
-    if ask_ == "drop" {
+    if ask_ == "drop" or ask_ == "trash" {
       set color = l.red
     }
     far = x + wide_ - 24.0 - wide(yes, 14.0, 1, 2.0, l)
@@ -8736,6 +10125,8 @@ fn self_order(link_: text, m: More, f: Film) -> Order {
     target = "",
     play = false,
     skip_known = m.skip_known,
+    extra = "",
+    tags = true,
   }
   if not m.manual {
     set w.format = ["m4a", "mp3", "mp3"][m.quality]
@@ -8833,7 +10224,7 @@ fn tracks_of(songs: list of Song, which: list of whole, origins: list of Origin)
       artist = s.artist,
       album = s.album,
       seconds = round(s.seconds),
-      size = max(0, files.size(music.file(s.id))),
+      size = max(0, max(music.size(s.id), files.size(music.file(s.id)))),
       file = file,
       address = address,
     } to all
@@ -9085,6 +10476,21 @@ fn chip_icon(words: text, name: text, x: real, y: real, color: whole, l: Look) {
 }
 
 // The box in front of a song while picking several.
+// A box with a tick in it, or a line if only some of what belongs to it is ticked.
+fn tick_box_at(x: real, y: real, on_: truth, some: truth, l: Look) {
+  if on_ {
+    cut(x, y, 22.0, 22.0, 8.0, l)
+    canvas.fill(l.one)
+    say_middle("✓", x + 11.0, y + 2.0, 13.0, 1, 0.0, l.void, l)
+  } else {
+    cut(x + 0.8, y + 0.8, 20.4, 20.4, 8.0, l)
+    canvas.stroke(1.5, faint(l.one, 0.6))
+    if some {
+      canvas.box(x + 6.0, y + 10.0, 10.0, 2.0, l.one)
+    }
+  }
+}
+
 fn tick_box(y: real, on_: truth, l: Look) {
   if on_ {
     cut(14.0, y + 21.0, 22.0, 22.0, 8.0, l)
@@ -9256,6 +10662,25 @@ fn draw_job(j: Job, lines: list of text, more_lines: list of text, x: real, y: r
 }
 
 // A small tab next to a title. Gives how wide it is.
+fn toggle_at(x: real, y: real, on_: truth, l: Look) {
+  if on_ {
+    canvas.round_box(x, y, 48.0, 26.0, 13.0, l.one)
+    canvas.circle(x + 35.0, y + 13.0, 9.0, l.void)
+  } else {
+    canvas.round_box(x, y, 48.0, 26.0, 13.0, faint(l.low, 0.5))
+    canvas.round_box(x + 1.5, y + 1.5, 45.0, 23.0, 11.5, l.panel)
+    canvas.circle(x + 13.0, y + 13.0, 7.0, l.low)
+  }
+}
+
+fn names_of(all: list of Group) -> list of text {
+  found = [] of text
+  for g in all {
+    add g.key to found
+  }
+  return found
+}
+
 fn small_tab(words: text, x: real, y: real, l: Look) -> real {
   w = wide(words, 10.0, 1, 1.0, l) + 17.0
   cut(x + 0.5, y + 0.5, w - 1.0, 20.0, 8.0, l)
@@ -9381,6 +10806,7 @@ mission {
   link disc.update -> uplink.update
   link disc.is_known -> uplink.is_known
   link disc.still_here -> uplink.still_here
+  link disc.rules_are -> uplink.rules_are
   link uplink.jobs_are -> disc.jobs_are
   link uplink.engine_is -> disc.engine_is
   link uplink.met -> disc.met
@@ -9422,6 +10848,8 @@ mission {
   link web.failed -> disc.no_logo
   swap = launch Swap
   link disc.share -> swap.share
+  link disc.share_all -> swap.share_all
+  link swap.moving -> disc.moving
   link disc.allow -> swap.allow
   link disc.join -> swap.join
   link disc.fetch_songs -> swap.fetch_songs

@@ -9,10 +9,11 @@
 //   list <Offer as JSON>             the host, once someone allowed it
 //   want <song> <from>               the guest
 //   part <song> <from> <size> <data> the host; size is that of the whole file, or -1
+//   move <Plan as JSON>, backup <text> the host, before the list, when moving to a new phone
 //   bye                              the guest is done
 use "radio.peri"
 use "uplink.peri"
-dock clock, dice, files, music, near, phone
+dock clock, dice, files, music, near, phone, videos
 
 shape Track {
   title: text
@@ -55,6 +56,10 @@ body Swap {
   asking = [] of Asking
   sent = 0
   busy_at = 0
+  // For moving to a new phone; and how long the room stays open without anything to do.
+  plan = ""
+  backup = ""
+  patience = 600000
   // As a guest.
   invite = Invite { code = "", address = "", name = "" }
   my_id = ""
@@ -70,6 +75,7 @@ body Swap {
   emits guests(count: whole, sent: whole)
   emits stopped(why: text)
   emits offered(what: Offer)
+  emits moving(plan: text, backup: text)
   emits waiting_ok()
   emits refused(why: text)
   emits progress(song: whole, part_: real)
@@ -120,7 +126,23 @@ body Swap {
     send self.open_room(what, songs)
   }
 
+  // Everything, for a new phone.
+  on share_all(what: Offer, songs: list of whole, plan_: text, backup_: text) {
+    send self.quit()
+    send self.open_room(what, songs)
+    send self.with_plan(plan_, backup_)
+  }
+
+  on with_plan(plan_: text, backup_: text) {
+    set plan = plan_
+    set backup = backup_
+    set patience = 3600000
+  }
+
   on open_room(what: Offer, songs: list of whole) {
+    set plan = ""
+    set backup = ""
+    set patience = 600000
     files.make_folder("swap") else { }
     set role = "host"
     set offer = what
@@ -143,6 +165,10 @@ body Swap {
       if a.id == id {
         if yes {
           add id to allowed_
+          if plan != "" {
+            near.tell(a.who, "move {plan}")
+            near.tell(a.who, "backup {backup}")
+          }
           near.tell(a.who, "list {to_json(offer)}")
           phone.work("Swap is sending")
         } else {
@@ -170,9 +196,9 @@ body Swap {
   on rang(name: text) {
     if name == "swap idle" and role == "host" {
       // Nobody came by for ten minutes.
-      if clock.now() - busy_at > 600000 {
+      if clock.now() - busy_at > patience {
         send self.quit()
-        emit stopped("Sharing switched itself off after 10 minutes with nothing to do.")
+        emit stopped("Sharing switched itself off after {patience / 60000} minutes with nothing to do.")
       } else {
         clock.ring("swap idle", 30.0)
       }
@@ -251,7 +277,9 @@ body Swap {
     } else if got >= size {
       file = free_name(safe_file(offer.tracks[n]), taken)
       well = files.size("swap/in") == size and file != ""
-      if well {
+      if well and is_film_file(file) {
+        set well = videos.keep("swap/in", file)
+      } else if well {
         set well = music.keep("swap/in", file)
       }
       if well {
@@ -305,6 +333,10 @@ body Swap {
         if length(bits) == 5 {
           send self.take_part(to_whole(bits[1]) else -1, to_whole(bits[2]) else -1, to_whole(bits[3]) else -1, bits[4])
         }
+      } else if starts(words, "move ") {
+        set plan = part(words, 5, length(words))
+      } else if starts(words, "backup ") {
+        emit moving(plan, part(words, 7, length(words)))
       } else if starts(words, "list ") {
         fresh_ = read Offer from part(words, 5, length(words)) else Offer { name = "", tracks = [] of Track }
         if length(wanted) > 0 and turn_ < length(wanted) {
@@ -559,6 +591,12 @@ fn safe_file(t: Track) -> text {
     ".wma",
     ".aiff",
     ".alac",
+    ".mp4",
+    ".mkv",
+    ".webm",
+    ".m4v",
+    ".mov",
+    ".3gp",
   ] {
     if ends(lower(name), e) and length(name) > length(e) {
       if length(name) > 120 {
@@ -641,7 +679,7 @@ fn compared(tracks_: list of Track, songs: list of Song, origins: list of Origin
             set item.key = songs[n].key
             set item.picked = false
             if t.size > 0 {
-              if files.size(music.file(songs[n].id)) == t.size {
+              if music.size(songs[n].id) == t.size or files.size(music.file(songs[n].id)) == t.size {
                 set item.match = "have"
               }
             }

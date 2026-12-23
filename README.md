@@ -4,14 +4,17 @@
 [Perigree](https://github.com/courier-iot/Perigree). It's an app of its own and installs next to the
 original. When it can do everything the original can, the S goes away.
 
-**What it does now (v0.8.1)**
+**What it does now (v0.9.0)**
 
-- Front page with regular picks from your listening, lists that make themselves, and pinned songs
+- Front page with regular picks from your listening, a large card that shows what you choose, lists that make themselves, and pinned songs
 - Uplink: paste or share a link from YouTube, SoundCloud, Bandcamp and 1,000+ other sites, and the song lands in
   your library, with its cover, and in a playlist if you like. It knows playlists, leaves out what you already have,
   and goes on where it stopped when the app was closed
 - Videos: watch those on your phone and get new ones with Uplink, as MP4 or MKV with subtitles. They count as music
-  if you like, so you can also just listen
+  if you like, and play right in Now Playing, large, or as sound only
+- Moving to a new phone: music, videos, playlists and settings over Wi-Fi, as much as fits
+- Your own yt-dlp options, with a guard against those that could do harm
+- Songs by name from assistants, and downloads that other apps ask for
 - Live feeds: hear or watch a link without saving it
 - Radio: stations from Radio Browser, SomaFM and Icecast by name, genre or country, your own stream links, and
   favourites. It shows what's on when the station says so
@@ -25,7 +28,7 @@ original. When it can do everything the original can, the S goes away.
 - Listening stats
 - Songs that fade into each other, and playing by itself when Bluetooth connects
 - A widget in three sizes. Its buttons work without opening the app, even if it isn't running
-- Lyrics that go along with the song: found online, searched by hand, pasted or from an `.lrc` file
+- Lyrics that go along with the song: found online, searched by hand, pasted, from an `.lrc` file or from the song itself
 - Bars and a disc that move with the real sound, if you turn that on
 - Your own playlists: make, rename, pin and delete them, or save any album, artist, folder or mix as one
 - Mixes that make themselves from what you play, finish, skip and forget
@@ -41,11 +44,9 @@ original. When it can do everything the original can, the S goes away.
 
 **What it doesn't do yet**
 
-- Extra yt-dlp options in Uplink; lyrics that are inside music files
 - Videos on computers
-- Mixes by genre, and deleting several songs at once
+- Tell you about new versions by itself
 - Swap with the original Stellar Disc: only lists of links work between the two
-- Moving to a new phone over Wi-Fi. Until then, a backup brings everything but the songs
 
 ## Build it
 
@@ -73,6 +74,11 @@ perigree run app/main.peri --with pack --name "Stellar Disc S"
 | `app/space.peri` | the stars and the neon sun |
 | `app/scenes.peri` | the backdrops of the player, and paper |
 | `app/config.peri` | the pieces of the settings, credits and tips |
+| `app/hero.peri` | the large card, Undo, and newer settings |
+| `app/move.peri` | moving to a new phone |
+| `app/guard.peri` | which yt-dlp options are allowed |
+| `app/asked.peri` | "play this" from assistants and other apps |
+| `app/tour.peri` | the welcome tour, what's new, and the turbine |
 | `app/backup.peri` | backups, `.m3u` files and statistics |
 | `app/tunes.peri` | the library, its groups and your taste |
 | `app/lyrics.peri` | finding lyrics and reading the times in them |

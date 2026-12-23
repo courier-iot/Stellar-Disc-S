@@ -342,6 +342,10 @@ fn tips_() -> list of list of text {
       "Show the lyrics",
       "Swipe down",
       "Close the player",
+      "Slide along the right edge",
+      "Volume",
+      "Tap a video",
+      "Watch it on the whole screen",
     ],
     [
       "SMALL PLAYER",

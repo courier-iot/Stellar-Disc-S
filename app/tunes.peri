@@ -15,6 +15,7 @@ shape Song {
   added: whole
   track: whole
   folder: text
+  genre: text
   // For searching, and which picture and planet it has.
   all: text
   art: text
@@ -169,6 +170,7 @@ fn all_songs(hidden: list of text, edits: table of text to Edit, marks: list of 
       added = music.added(id),
       track = music.track(id),
       folder = folder,
+      genre = trim(music.genre(id)),
       all = lower("{title}\n{artist}\n{album}"),
       art = art,
       seed = seed_of(art),
@@ -611,6 +613,40 @@ fn mixes_of(songs: list of Song, tastes: table of text to Taste, now: whole, loc
     for m in found {
       add m to mixes
     }
+  }
+  // The four genres you play the most, if they have enough songs.
+  by_genre = table of text to list of whole
+  for n in 0 to length(songs) - 1 {
+    g = songs[n].genre
+    if g != "" {
+      if not has(by_genre, g) {
+        set by_genre[g] = [] of whole
+      }
+      add n to by_genre[g]
+    }
+  }
+  names = [] of text
+  places = [] of whole
+  much = [] of whole
+  for g in keys(by_genre) {
+    if length(by_genre[g]) >= 5 {
+      count = length(by_genre[g])
+      for n in by_genre[g] {
+        set count = count + (tastes[songs[n].key] else no_taste()).plays * 10
+      }
+      add length(names) to places
+      add g to names
+      add count to much
+    }
+  }
+  for i in first_of(most_first(places, much), 4) {
+    pool = by_genre[names[i]]
+    add Group {
+      key = "mix:genre:{names[i]}",
+      title = "{names[i]} mix",
+      note = "{length(pool)} tracks tagged {names[i]}",
+      songs = first_of(mixed(pool), 50),
+    } to mixes
   }
   best = ""
   plays = 0

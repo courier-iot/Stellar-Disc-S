@@ -1,0 +1,156 @@
+// Options for yt-dlp that people write themselves. Those that run other programs, load code or
+// get in Uplink's way are left out, so that a pasted tip can't do harm.
+
+shape Choice {
+  option: text
+  values: list of text
+}
+
+// Words with quotes around them stay together, as in a command line.
+fn choices_in(words: text) -> list of Choice {
+  found = [] of Choice
+  word = ""
+  inside = ""
+  some = false
+  bits = [] of text
+  for sign_ in letters("{replace(replace(words, "\n", " "), "\r", " ")} ") {
+    if inside != "" {
+      if sign_ == inside {
+        set inside = ""
+      } else {
+        set word = "{word}{sign_}"
+      }
+    } else if sign_ == "'" or sign_ == "\"" {
+      set inside = sign_
+      set some = true
+    } else if sign_ == " " or sign_ == "\t" {
+      if some or word != "" {
+        add word to bits
+      }
+      set word = ""
+      set some = false
+    } else {
+      set word = "{word}{sign_}"
+    }
+  }
+  if trim(word) != "" {
+    // A quote that never ends.
+    add trim(word) to bits
+  }
+  for b in bits {
+    if starts(b, "-") and b != "-" and b != "--" and not is_whole(b) {
+      add Choice { option = b, values = [] of text } to found
+    } else if length(found) > 0 {
+      add b to found[length(found) - 1].values
+    }
+  }
+  return found
+}
+
+fn name_of_option(option: text) -> text {
+  name = trim(split(option, "=")[0])
+  if starts(name, "--") {
+    return lower(name)
+  }
+  return name
+}
+
+fn is_blocked(option: text) -> truth {
+  name = name_of_option(option)
+  if not starts(name, "--") {
+    // Short ones can have their value right after them: -a, -o, -P, -q, -s, -j, -J and -O.
+    return has(["-a", "-o", "-P", "-q", "-s", "-j", "-J", "-O", "-U"], part(name, 0, 2))
+  }
+  blocked = [
+    "--exec",
+    "--exec-before-download",
+    "--netrc-cmd",
+    "--plugin-dirs",
+    "--config-location",
+    "--config-locations",
+    "--batch-file",
+    "--external-downloader",
+    "--downloader",
+    "--use-postprocessor",
+    "--output",
+    "--paths",
+    "--cookies",
+    "--cookies-from-browser",
+    "--print",
+    "--print-to-file",
+    "--quiet",
+    "--simulate",
+    "--skip-download",
+    "--dump-json",
+    "--dump-single-json",
+    "--no-progress",
+    "--ffmpeg-location",
+    "--js-runtimes",
+    "--remote-components",
+    "--update",
+    "--update-to",
+    "--alias",
+    "--load-info-json",
+    "--preset-alias",
+  ]
+  for b in blocked {
+    if name == b or starts(name, "{b}-") {
+      return true
+    }
+    // yt-dlp takes shortened ones too, like --exe for --exec.
+    if length(name) >= 5 and starts(b, name) {
+      return true
+    }
+  }
+  return false
+}
+
+fn is_well_known(option: text) -> truth {
+  known_ = "-f --format -S --format-sort -x --extract-audio --audio-format --audio-quality --remux-video --recode-video --merge-output-format --prefer-free-formats --embed-thumbnail --no-embed-thumbnail --embed-metadata --no-embed-metadata --embed-chapters --embed-subs --write-subs --write-auto-subs --sub-langs --sub-format --convert-subs --convert-thumbnails --parse-metadata --replace-in-metadata --split-chapters --sponsorblock-remove --sponsorblock-mark --no-sponsorblock --no-playlist --yes-playlist -I --playlist-items --playlist-reverse --playlist-random --match-filters --match-filter --break-match-filters --download-sections --age-limit --min-filesize --max-filesize --date --datebefore --dateafter --max-downloads -r --limit-rate --retries --fragment-retries --extractor-retries -N --concurrent-fragments --socket-timeout --sleep-interval --min-sleep-interval --max-sleep-interval --sleep-requests --force-ipv4 -4 --force-ipv6 -6 --geo-bypass --xff --extractor-args --user-agent --referer --add-headers --add-header --no-mtime --restrict-filenames --windows-filenames --trim-filenames --no-part --no-continue --throttled-rate --http-chunk-size"
+  return has(split(known_, " "), name_of_option(option))
+}
+
+// What goes to yt-dlp.
+fn good_options(words: text, strict: truth) -> list of text {
+  result = [] of text
+  for c in choices_in(words) {
+    if not is_blocked(c.option) and (not strict or is_well_known(c.option)) {
+      add c.option to result
+      for v in c.values {
+        add v to result
+      }
+    }
+  }
+  return result
+}
+
+// What doesn't.
+fn bad_options(words: text, strict: truth) -> list of text {
+  result = [] of text
+  for c in choices_in(words) {
+    name = split(c.option, "=")[0]
+    if (is_blocked(c.option) or strict and not is_well_known(c.option)) and not has(result, name) {
+      add name to result
+    }
+  }
+  return result
+}
+
+// The YouTube part of a cookies.txt file, the way a browser would say it, or "".
+fn cookies_from(file: text) -> text {
+  found = [] of text
+  for raw in split(replace(file, "\r", ""), "\n") {
+    line = raw
+    if starts(line, "#HttpOnly_") {
+      set line = part(line, 10, length(line))
+    }
+    bits = split(line, "\t")
+    if length(bits) >= 7 and not starts(line, "#") {
+      site = lower(bits[0])
+      if site == ".youtube.com" or site == "youtube.com" or site == "www.youtube.com" {
+        add "{trim(bits[5])}={trim(bits[6])}" to found
+      }
+    }
+  }
+  return join(found, "; ")
+}

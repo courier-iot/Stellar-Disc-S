@@ -1,6 +1,8 @@
 // Uplink: gets songs from links with yt-dlp, which runs behind a wall of its own (a portal).
 // The body here does the work and keeps the list of transmissions; main.peri draws it and
 // puts what arrives into the library.
+use "guard.peri"
+use "hero.peri"
 dock canvas, clock, files, music, phone, portal, vault, videos, web
 
 shape Order {
@@ -16,6 +18,9 @@ shape Order {
   play: truth
   // Leave out what is in the library already.
   skip_known: truth
+  // Someone's own options for yt-dlp, and whether title, artist and cover go into the file.
+  extra: text
+  tags: truth
 }
 
 shape Job {
@@ -71,6 +76,8 @@ body Uplink {
   feeding = [] of Order
   tuning = false
   feed_problem = ""
+  // What the settings say.
+  rules = plain_extra()
   origins = [] of Origin
   // The names of files that are in our folder already, in small letters.
   taken = table of text to truth
@@ -89,13 +96,23 @@ body Uplink {
   on begin() {
     set origins = read list of Origin from files.read("origins.json") else [] of Origin
     left = 0
-    for w in (read list of Order from files.read("uplink.json") else [] of Order) {
+    waiting_ = files.read("uplink.json") else ""
+    if not has(waiting_, "\"tags\":") {
+      // From before there were own options.
+      set waiting_ = replace(waiting_, "\"skip_known\":", "\"extra\":\"\",\"tags\":true,\"skip_known\":")
+    }
+    for w in (read list of Order from waiting_ else [] of Order) {
       send self.take(w)
       set left = left + 1
     }
     if left > 0 {
       emit say_("Resuming {left} from last time")
     }
+  }
+
+  on rules_are(what: Extra) {
+    set rules = what
+    send self.next_one()
   }
 
   // ---- the engine ----
@@ -113,6 +130,9 @@ body Uplink {
   }
 
   on rang(name: text) {
+    if name == "wifi" {
+      send self.next_one()
+    }
     if name != "engine" or engine != "unpacking" {
       return
     }
@@ -213,11 +233,18 @@ body Uplink {
     for v in engine_values(program) {
       add v to values
     }
+    if rules.helpers {
+      add "--remote-components" to values
+      add "ejs:github" to values
+    }
     cookies = vault.kept("youtube")
     if cookies != "" {
       files.save("portals/feed/cookies.txt", cookie_file(cookies)) else { }
       add "--cookies" to values
       add "cookies.txt" to values
+    }
+    for v in good_options(rules.always, rules.strict) {
+      add v to values
     }
     add "--" to values
     add w.address to values
@@ -273,7 +300,11 @@ body Uplink {
     } else {
       emit say_("Getting the newest yt-dlp…")
       files.remove("engine/new") else { }
-      web.save("yt-dlp", "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp", "engine/new")
+      place = "yt-dlp"
+      if rules.nightly {
+        set place = "yt-dlp-nightly-builds"
+      }
+      web.save("yt-dlp", "https://github.com/yt-dlp/{place}/releases/latest/download/yt-dlp", "engine/new")
     }
   }
 
@@ -403,6 +434,15 @@ body Uplink {
     if engine != "ready" {
       return
     }
+    if rules.wifi and phone.metered() {
+      // Mobile data costs, so this waits.
+      set jobs[next].words = "Waiting for Wi-Fi… (Settings → Uplink → Wi-Fi only)"
+      emit jobs_are(jobs)
+      phone.work("Uplink waits for Wi-Fi")
+      clock.ring("wifi", 5.0)
+      return
+    }
+    clock.forget("wifi")
     set now = next
     set cargo = [] of text
     set known = [] of text
@@ -422,6 +462,10 @@ body Uplink {
     for v in engine_values(program) {
       add v to values
     }
+    if rules.helpers {
+      add "--remote-components" to values
+      add "ejs:github" to values
+    }
     if w.skip_known {
       // Only files that are still there count, so that a deleted song can come again.
       lines = [] of text
@@ -440,6 +484,11 @@ body Uplink {
       files.save("portals/uplink/cookies.txt", cookie_file(cookies)) else { }
       add "--cookies" to values
       add "cookies.txt" to values
+    }
+    for words in [rules.always, w.extra] {
+      for v in good_options(words, rules.strict) {
+        add v to values
+      }
     }
     add "--" to values
     add w.address to values
@@ -728,7 +777,6 @@ fn values_for(w: Order) -> list of text {
     "before_dl:>>song\t%(extractor_key)s %(id)s\t%(track,title)s\t%(artist,creator,uploader,channel|)s\t%(duration|0)s",
     "--print",
     "after_move:>>file\t%(extractor_key)s %(id)s\t%(webpage_url|)s\t%(filepath)s",
-    "--embed-metadata",
     "-o",
     "done/%(title).100B.%(ext)s",
   ]
@@ -745,7 +793,10 @@ fn values_for(w: Order) -> list of text {
     add "--audio-quality" to values
     add "{w.kbps}K" to values
   }
-  if w.format == "mp3" or w.format == "m4a" or is_film(w.format) {
+  if w.tags {
+    add "--embed-metadata" to values
+  }
+  if w.tags and (w.format == "mp3" or w.format == "m4a" or is_film(w.format)) {
     add "--embed-thumbnail" to values
     add "--convert-thumbnails" to values
     add "jpg" to values
@@ -929,7 +980,7 @@ fn plain_trouble(raw: text) -> text {
     "no space left|enospc|disk full|not enough space=Your phone's storage is full. Free up some space and try again.",
     "unable to download webpage|failed to resolve|name or service not known|network is unreachable|timed out|connection reset|connection refused|no address associated=No connection. Check your internet and try again.",
     "ffmpeg|postprocess|conversion failed=Downloaded, but converting it failed. Try a different quality.",
-    "js runtime|js-runtime|javascript runtime|nsig|signature extraction|n challenge=YouTube changed its locks. Update yt-dlp below, then try again.",
+    "js runtime|js-runtime|javascript runtime|nsig|signature extraction|n challenge=YouTube changed its locks. Update yt-dlp below, then try again. If that doesn't help, turn on Solver scripts in Settings, Uplink, Engine room.",
   ]
   for rule in rules {
     at = find(rule, "=")

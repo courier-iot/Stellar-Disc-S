@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.9.0
+
+The match: what the first Stellar Disc could do and this one couldn't.
+
+### Added
+- Music videos play right in Now Playing, in place of the disc. A tap makes them large, and *♪ AUDIO ONLY* shows the
+  disc instead
+- The large card on the front page shows what you like: top pick, most played, a playlist, a rare listen, a forgotten
+  gem, a fresh arrival, a random song, an hourly or time-of-day pick, a song from a playlist, or nothing
+- Moving to a new phone over Wi-Fi: music, videos, playlists, favourites, plays, lyrics and settings. The new phone
+  chooses what comes along, and sees whether it fits
+- *Undo* after taking songs out of the queue or a playlist, deleting a playlist, or removing a favourite
+- The volume, with a finger along the right edge of the player
+- Uplink: Wi-Fi only, your own options for yt-dlp (with a guard, and a strict list), nightly updates, solver scripts,
+  signing in with a `cookies.txt`, files without cover and tags, and the engine that spools up and cools down
+- Lyrics that are inside a song's file
+- Mixes by genre, and deleting several songs at once
+- Podcasts and long mixes go on where you left them
+- Radio near you, and logos for your own stations
+- Assistants can play songs by name, and other apps can ask Uplink for something. Unless you allow more, you
+  tap *TRANSMIT* yourself
+- Sharing what you listen to with Hub Connect S, if you turn that on
+- A welcome tour, what's new, and a report for GitHub if the app closed by itself
+
+### Removed
+- Nothing
+
+### Changed
+- The search finds playlists, artists and albums too
+- Swap can send music videos
+- Needs Perigree v0.35.0
+
 ## v0.8.1
 
 ### Added

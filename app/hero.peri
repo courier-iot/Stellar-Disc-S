@@ -1,0 +1,309 @@
+// What the large card on the front page shows, what Undo brings back, and what search finds
+// besides songs.
+use "tunes.peri"
+use "films.peri"
+dock canvas, dice, files, music, videos
+
+// Everything that came with the match to the first Stellar Disc, in a file of its own so that
+// older ones stay readable.
+shape Extra {
+  // Videos in the player: only their sound.
+  audio_only: truth
+  // Which of the hero_modes(), whether the card is hidden, and the key of a playlist.
+  hero: whole
+  hero_hidden: truth
+  hero_list: text
+  // Uplink: only on Wi-Fi, only well-known options, early fixes, helpers from GitHub, options
+  // for every download and for the next one, and covers and tags in the file.
+  wifi: truth
+  strict: truth
+  nightly: truth
+  helpers: truth
+  always: text
+  args: text
+  tags: truth
+  // Others may start downloads, and Hub Connect S hears what you listen to.
+  assist: truth
+  hub: truth
+  // The version whose news were read, and whether the tour was seen.
+  seen: text
+  toured: truth
+}
+
+fn plain_extra() -> Extra {
+  return Extra {
+    audio_only = false,
+    hero = 0,
+    hero_hidden = false,
+    hero_list = "",
+    wifi = false,
+    strict = false,
+    nightly = false,
+    helpers = false,
+    always = "",
+    args = "",
+    tags = true,
+    assist = false,
+    hub = false,
+    seen = "",
+    toured = false,
+  }
+}
+
+fn hero_modes() -> list of text {
+  return [
+    "Top pick",
+    "Most played",
+    "Playlist",
+    "Rare listen",
+    "Forgotten gem",
+    "Fresh arrival",
+    "Random",
+    "Hourly pick",
+    "Time-of-day pick",
+    "From a playlist",
+  ]
+}
+
+fn hero_notes() -> list of text {
+  return [
+    "Learned from when and how you listen",
+    "Your most played song of all time",
+    "A pinned or favourite playlist",
+    "Something you've played only once or twice",
+    "Loved once, not heard in a while",
+    "Newest addition to your library",
+    "A surprise every time you open Home",
+    "A new song every hour, on the hour",
+    "What you usually play at this time of day",
+    "A random song from a playlist you choose; play shuffles the whole list",
+  ]
+}
+
+shape Hero {
+  // The song on the card or -1, and why.
+  song: whole
+  reason: text
+  // What plays: these, or a rotation if there are none. For a whole playlist, 'title' is its
+  // name and 'key' opens it.
+  songs: list of whole
+  title: text
+  key: text
+}
+
+fn no_hero() -> Hero {
+  return Hero { song = -1, reason = "", songs = [] of whole, title = "", key = "" }
+}
+
+fn hero_of(e: Extra, songs: list of Song, picks: list of whole, tastes: table of text to Taste, own: list of Group, pinned: list of text, now: whole, local: whole) -> Hero {
+  best = no_hero()
+  if length(songs) == 0 or length(picks) == 0 {
+    return best
+  }
+  top = songs[picks[0]]
+  set best.song = picks[0]
+  set best.reason = reason_for(tastes[top.key] else no_taste(), top, now, local)
+  mode = e.hero
+  if mode == 0 {
+    return best
+  }
+  every = [] of whole
+  plays = [] of whole
+  last = [] of whole
+  for n in 0 to length(songs) - 1 {
+    t = tastes[songs[n].key] else no_taste()
+    add n to every
+    add t.plays to plays
+    add t.last to last
+  }
+  if mode == 1 {
+    played = where(every, plays, 1, 1000000000)
+    if length(played) > 0 {
+      ranked = most_first(played, those(plays, played))
+      return a_hero(ranked, "YOUR #1 · PLAYED {plays[ranked[0]]} TIMES")
+    }
+  } else if mode == 2 {
+    for g in own {
+      if has(pinned, g.key) and length(g.songs) > 0 {
+        return Hero {
+          song = g.songs[0],
+          reason = "PINNED PLAYLIST",
+          songs = g.songs,
+          title = g.title,
+          key = g.key,
+        }
+      }
+    }
+    most = -1
+    for g in own {
+      count = 0
+      for n in g.songs {
+        set count = count + plays[n]
+      }
+      if length(g.songs) > 0 and count > most {
+        set most = count
+        set best = Hero {
+          song = g.songs[0],
+          reason = "YOUR TOP PLAYLIST",
+          songs = g.songs,
+          title = g.title,
+          key = g.key,
+        }
+      }
+    }
+  } else if mode == 3 {
+    rare = mixed(where(every, plays, 1, 2))
+    if length(rare) > 0 {
+      return a_hero(rare, "ONLY PLAYED {["ONCE", "TWICE"][plays[rare[0]] - 1]}")
+    }
+    never = mixed(where(every, plays, 0, 0))
+    if length(never) > 0 {
+      return a_hero(never, "NEVER PLAYED")
+    }
+  } else if mode == 4 {
+    gems = [] of whole
+    for n in every {
+      if plays[n] >= 3 and now - last[n] > 2592000000 {
+        add n to gems
+      }
+    }
+    if length(gems) > 0 {
+      set gems = most_first(gems, those(plays, gems))
+    } else {
+      // The one that was heard the longest time ago.
+      ago = [] of whole
+      for n in where(every, plays, 1, 1000000000) {
+        add n to gems
+        add now - last[n] to ago
+      }
+      set gems = most_first(gems, ago)
+    }
+    if length(gems) > 0 {
+      days = max(1, (now - last[gems[0]]) / 86400000)
+      words = "NOT HEARD IN {days} DAYS"
+      if days == 1 {
+        set words = "NOT HEARD IN 1 DAY"
+      }
+      return a_hero(gems, words)
+    }
+  } else if mode == 5 {
+    return a_hero(sort_songs(songs, every, "NEWEST"), "JUST ADDED")
+  } else if mode == 6 {
+    return a_hero(mixed(every), "RANDOM DRAW")
+  } else if mode == 7 {
+    // The same one for the whole hour.
+    hour = date_of(local).hour
+    seed = local / 3600000
+    order = [] of whole
+    for n in every {
+      add abs((seed * 7919 + songs[n].id mod 1000003 + n * 104729) * 48271 mod 2147483647) to order
+    }
+    name = "{hour} AM"
+    if hour == 0 {
+      set name = "12 AM"
+    } else if hour == 12 {
+      set name = "12 PM"
+    } else if hour > 12 {
+      set name = "{hour - 12} PM"
+    }
+    return a_hero(most_first(every, order), "THE {name} PICK")
+  } else if mode == 8 {
+    bucket = part_of_day(local)
+    name = ["MORNING", "AFTERNOON", "EVENING", "LATE NIGHT"][bucket]
+    fit_ = [] of whole
+    much = [] of whole
+    for n in every {
+      t = tastes[songs[n].key] else no_taste()
+      if t.hours[bucket] > 0 and t.hours[bucket] * 2 >= all_hours(t) {
+        add n to fit_
+        add t.hours[bucket] to much
+      }
+    }
+    if length(fit_) > 0 {
+      return a_hero(mixed(first_of(most_first(fit_, much), 25)), "YOUR {name} PICK")
+    }
+    return a_hero(mixed(every), "FOR THIS {name}")
+  } else if mode == 9 {
+    for g in own {
+      if g.key == e.hero_list and length(g.songs) > 0 {
+        h = a_hero(mixed(g.songs), "FROM {upper(g.title)}")
+        set h.songs = mixed(g.songs)
+        // The one on the card comes first, and then all the others.
+        rest = [h.song]
+        for n in h.songs {
+          if n != h.song {
+            add n to rest
+          }
+        }
+        set h.songs = rest
+        return h
+      }
+    }
+  }
+  return best
+}
+
+fn a_hero(list_: list of whole, reason: text) -> Hero {
+  return Hero {
+    song = list_[0],
+    reason = reason,
+    songs = first_of(list_, 40),
+    title = "",
+    key = "",
+  }
+}
+
+// Those of the first list whose number is within bounds.
+fn where(every: list of whole, numbers: list of whole, least: whole, most: whole) -> list of whole {
+  found = [] of whole
+  for n in every {
+    if numbers[n] >= least and numbers[n] <= most {
+      add n to found
+    }
+  }
+  return found
+}
+
+fn those(numbers: list of whole, which: list of whole) -> list of whole {
+  found = [] of whole
+  for n in which {
+    add numbers[n] to found
+  }
+  return found
+}
+
+// Playlists, artists and albums whose name fits a search, a few of each.
+fn groups_like(q: text, own: list of Group, artists: list of Group, albums: list of Group) -> list of Group {
+  found = [] of Group
+  if q == "" {
+    return found
+  }
+  for kind in 0 to 2 {
+    pool = [own, artists, albums][kind]
+    count = 0
+    for g in pool {
+      if count < 4 and has(lower(g.title), q) {
+        one = g
+        set one.note = "{["playlist", "artist", "album"][kind]} · {tracks(length(g.songs))}"
+        add one to found
+        set count = count + 1
+      }
+    }
+  }
+  return found
+}
+
+// Where the queue gets a song back: next to the ones that were around it.
+fn place_back(queue: list of whole, before: whole, after: whole, place: whole) -> whole {
+  for i in 0 to length(queue) - 1 {
+    if queue[i] == before {
+      return i + 1
+    }
+  }
+  for i in 0 to length(queue) - 1 {
+    if queue[i] == after {
+      return i
+    }
+  }
+  return max(0, min(length(queue), place))
+}

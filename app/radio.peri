@@ -213,7 +213,7 @@ body Directory {
 
   // ---- your own ----
 
-  on add_link(name: text, address: text, play: truth) {
+  on add_link(name: text, address: text, logo: text, play: truth) {
     clean = trim(address)
     if not is_stream(clean) {
       emit trouble("That isn't a link. It has to begin with https:// or http://.")
@@ -224,6 +224,9 @@ body Directory {
     set mine.source = "Your link"
     set mine.name = trim(name)
     set mine.address = clean
+    if starts(lower(trim(logo)), "https://") {
+      set mine.logo = trim(logo)
+    }
     set play_mine = play
     path = lower(split(split(clean, "?")[0], "#")[0])
     if ends(path, ".pls") or ends(path, ".m3u") {
