@@ -1,4 +1,5 @@
 // How Stellar Disc S looks: colors, letters, cut corners and planets.
+use "rtl.peri"
 
 // The two colors of a theme, and the second one as it's used for letters.
 shape Look {
@@ -180,9 +181,21 @@ fn between(a: whole, b: whole, much: real) -> whole {
 // Styles: 0 mono, 1 bold mono, 2 regular, 3 medium, 4 bold, 5 black.
 
 // Which font has this letter: 0 the one of the style, 1 signs, 2 Japanese and Chinese,
-// 3 Korean, and -1 for emoji, which no font here has.
+// 3 Korean, 6 Arabic, 7 Hebrew, 8 Thai, and -1 for emoji, which no font here has.
 fn home_of(c: whole) -> whole {
+  if c < 1424 {
+    return 0
+  }
+  if is_arabic(c) {
+    return 6
+  }
+  if is_hebrew(c) {
+    return 7
+  }
   if c < 4352 {
+    if c >= 3584 and c <= 3711 {
+      return 8
+    }
     return 0
   }
   if c < 4608 or c >= 12592 and c <= 12687 or c >= 44032 and c <= 55203 {
@@ -207,6 +220,12 @@ fn use_style(style: whole, home: whole, l: Look) {
     canvas.use_font(canvas.font("fonts/jp.ttf"))
   } else if home == 3 {
     canvas.use_font(canvas.font("fonts/kr.ttf"))
+  } else if home == 6 {
+    canvas.use_font(canvas.font("fonts/ar.ttf"))
+  } else if home == 7 {
+    canvas.use_font(canvas.font("fonts/he.ttf"))
+  } else if home == 8 {
+    canvas.use_font(canvas.font("fonts/th.ttf"))
   } else if home == 4 {
     canvas.use_font(canvas.font("fonts/comic.ttf"))
   } else if style < 2 {
@@ -236,7 +255,11 @@ fn along(words: text, x: real, y_: real, size_: real, style: whole, space: real,
   }
   run = ""
   home = -2
-  for sign_ in letters(words) {
+  signs = letters(words)
+  if has_right_to_left(signs) {
+    set signs = turned(signs)
+  }
+  for sign_ in signs {
     h = home_of(code(sign_))
     if comic and h == 0 and code(sign_) < 383 {
       set h = 4
@@ -244,7 +267,7 @@ fn along(words: text, x: real, y_: real, size_: real, style: whole, space: real,
     if h < 0 {
       skip
     }
-    if h != home or space != 0.0 {
+    if h != home or space != 0.0 and h != 6 {
       if run != "" {
         if color >= 0 {
           canvas.write(run, at, y, size, color)

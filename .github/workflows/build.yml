@@ -17,7 +17,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       # Always this Perigree, so that a newer one can't change anything here by surprise.
-      PERIGREE: v0.35.0
+      PERIGREE: v0.36.0
     steps:
       - uses: actions/checkout@v5
       - name: Get Perigree
@@ -70,7 +70,7 @@ jobs:
           version=$(tr -d '[:space:]' < version.txt)
           bin/perigree build --for android app/main.peri --with up/files --tools up/tools --answers share,play,com.stellapp.disc.action.UPLINK \
             --knows com.stellarhub.hubconnects --name "Stellar Disc S" \
-            --id com.stellapp.disc.s --version "$version" --icon icon.png \
+            --id com.stellapp.disc.s --version "$version" --icon icon.png --launch 05040D \
             --key "$RUNNER_TEMP/release.jks" "${alias[@]}" -o "StellarDiscS-v$version.apk"
           rm "$RUNNER_TEMP/release.jks"
       - uses: actions/upload-artifact@v6

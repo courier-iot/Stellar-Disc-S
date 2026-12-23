@@ -1,0 +1,599 @@
+// Arabic, Persian, Urdu and Hebrew: written from right to left, and the letters of the first
+// three look different at the start, in the middle and at the end of a word. The fonts have
+// each of these shapes as a letter of its own, so this turns a text into what stands on the
+// screen from left to right.
+
+// For each letter: itself, alone, at the end, at the start, and in the middle; 0 where it
+// doesn't join.
+fn joined_shapes() -> list of whole {
+  return [
+    1569,
+    65152,
+    0,
+    0,
+    0,
+    1570,
+    65153,
+    65154,
+    0,
+    0,
+    1571,
+    65155,
+    65156,
+    0,
+    0,
+    1572,
+    65157,
+    65158,
+    0,
+    0,
+    1573,
+    65159,
+    65160,
+    0,
+    0,
+    1574,
+    65161,
+    65162,
+    65163,
+    65164,
+    1575,
+    65165,
+    65166,
+    0,
+    0,
+    1576,
+    65167,
+    65168,
+    65169,
+    65170,
+    1577,
+    65171,
+    65172,
+    0,
+    0,
+    1578,
+    65173,
+    65174,
+    65175,
+    65176,
+    1579,
+    65177,
+    65178,
+    65179,
+    65180,
+    1580,
+    65181,
+    65182,
+    65183,
+    65184,
+    1581,
+    65185,
+    65186,
+    65187,
+    65188,
+    1582,
+    65189,
+    65190,
+    65191,
+    65192,
+    1583,
+    65193,
+    65194,
+    0,
+    0,
+    1584,
+    65195,
+    65196,
+    0,
+    0,
+    1585,
+    65197,
+    65198,
+    0,
+    0,
+    1586,
+    65199,
+    65200,
+    0,
+    0,
+    1587,
+    65201,
+    65202,
+    65203,
+    65204,
+    1588,
+    65205,
+    65206,
+    65207,
+    65208,
+    1589,
+    65209,
+    65210,
+    65211,
+    65212,
+    1590,
+    65213,
+    65214,
+    65215,
+    65216,
+    1591,
+    65217,
+    65218,
+    65219,
+    65220,
+    1592,
+    65221,
+    65222,
+    65223,
+    65224,
+    1593,
+    65225,
+    65226,
+    65227,
+    65228,
+    1594,
+    65229,
+    65230,
+    65231,
+    65232,
+    1601,
+    65233,
+    65234,
+    65235,
+    65236,
+    1602,
+    65237,
+    65238,
+    65239,
+    65240,
+    1603,
+    65241,
+    65242,
+    65243,
+    65244,
+    1604,
+    65245,
+    65246,
+    65247,
+    65248,
+    1605,
+    65249,
+    65250,
+    65251,
+    65252,
+    1606,
+    65253,
+    65254,
+    65255,
+    65256,
+    1607,
+    65257,
+    65258,
+    65259,
+    65260,
+    1608,
+    65261,
+    65262,
+    0,
+    0,
+    1609,
+    65263,
+    65264,
+    64488,
+    64489,
+    1610,
+    65265,
+    65266,
+    65267,
+    65268,
+    1649,
+    64336,
+    64337,
+    0,
+    0,
+    1655,
+    64477,
+    0,
+    0,
+    0,
+    1657,
+    64358,
+    64359,
+    64360,
+    64361,
+    1658,
+    64350,
+    64351,
+    64352,
+    64353,
+    1659,
+    64338,
+    64339,
+    64340,
+    64341,
+    1662,
+    64342,
+    64343,
+    64344,
+    64345,
+    1663,
+    64354,
+    64355,
+    64356,
+    64357,
+    1664,
+    64346,
+    64347,
+    64348,
+    64349,
+    1667,
+    64374,
+    64375,
+    64376,
+    64377,
+    1668,
+    64370,
+    64371,
+    64372,
+    64373,
+    1670,
+    64378,
+    64379,
+    64380,
+    64381,
+    1671,
+    64382,
+    64383,
+    64384,
+    64385,
+    1672,
+    64392,
+    64393,
+    0,
+    0,
+    1676,
+    64388,
+    64389,
+    0,
+    0,
+    1677,
+    64386,
+    64387,
+    0,
+    0,
+    1678,
+    64390,
+    64391,
+    0,
+    0,
+    1681,
+    64396,
+    64397,
+    0,
+    0,
+    1688,
+    64394,
+    64395,
+    0,
+    0,
+    1700,
+    64362,
+    64363,
+    64364,
+    64365,
+    1702,
+    64366,
+    64367,
+    64368,
+    64369,
+    1705,
+    64398,
+    64399,
+    64400,
+    64401,
+    1709,
+    64467,
+    64468,
+    64469,
+    64470,
+    1711,
+    64402,
+    64403,
+    64404,
+    64405,
+    1713,
+    64410,
+    64411,
+    64412,
+    64413,
+    1715,
+    64406,
+    64407,
+    64408,
+    64409,
+    1722,
+    64414,
+    64415,
+    0,
+    0,
+    1723,
+    64416,
+    64417,
+    64418,
+    64419,
+    1726,
+    64426,
+    64427,
+    64428,
+    64429,
+    1728,
+    64420,
+    64421,
+    0,
+    0,
+    1729,
+    64422,
+    64423,
+    64424,
+    64425,
+    1733,
+    64480,
+    64481,
+    0,
+    0,
+    1734,
+    64473,
+    64474,
+    0,
+    0,
+    1735,
+    64471,
+    64472,
+    0,
+    0,
+    1736,
+    64475,
+    64476,
+    0,
+    0,
+    1737,
+    64482,
+    64483,
+    0,
+    0,
+    1739,
+    64478,
+    64479,
+    0,
+    0,
+    1740,
+    64508,
+    64509,
+    64510,
+    64511,
+    1744,
+    64484,
+    64485,
+    64486,
+    64487,
+    1746,
+    64430,
+    64431,
+    0,
+    0,
+    1747,
+    64432,
+    64433,
+    0,
+    0,
+  ]
+}
+
+fn is_arabic(c: whole) -> truth {
+  return c >= 1536 and c <= 1791 or c >= 64336 and c <= 65023 or c >= 65136 and c <= 65276
+}
+
+fn is_hebrew(c: whole) -> truth {
+  return c >= 1424 and c <= 1535
+}
+
+// Signs above and below letters, which the fonts leave out.
+fn is_vowel_sign(c: whole) -> truth {
+  return c >= 1611 and c <= 1631 or c == 1648 or c >= 1750 and c <= 1773 and c != 1757 and c != 1758 and c != 1765 and c != 1766 and c != 1769 or c >= 1425 and c <= 1469 or c == 1471 or c == 1473 or c == 1474 or c >= 1552 and c <= 1562
+}
+
+fn has_right_to_left(signs: list of text) -> truth {
+  for s in signs {
+    c = code(s)
+    if c >= 1424 and (is_hebrew(c) or is_arabic(c)) {
+      return true
+    }
+  }
+  return false
+}
+
+// 1 for letters from left to right, 2 for the others, 0 for what goes along with its neighbors.
+fn way_of(c: whole) -> whole {
+  if c >= 1632 and c <= 1641 or c >= 1776 and c <= 1785 {
+    // Numbers go from left to right in every language.
+    return 1
+  }
+  if is_hebrew(c) or is_arabic(c) {
+    return 2
+  }
+  if c >= 48 and c <= 57 or c >= 65 and c <= 90 or c >= 97 and c <= 122 or c >= 192 and c != 215 and c != 247 and not (c >= 8192 and c <= 12287) {
+    return 1
+  }
+  return 0
+}
+
+fn other_side(c: whole) -> whole {
+  pairs = [40, 41, 60, 62, 91, 93, 123, 125, 171, 187]
+  for i in 0 to 9 {
+    if pairs[i] == c {
+      if i mod 2 == 0 {
+        return pairs[i + 1]
+      }
+      return pairs[i - 1]
+    }
+  }
+  return c
+}
+
+// Give each letter the shape that it has next to its neighbors.
+fn shaped(numbers_: list of whole) -> list of whole {
+  shapes = joined_shapes()
+  // Where each letter is in the list above, or -1.
+  places = [] of whole
+  for c in numbers_ {
+    place = -1
+    if c >= 1536 and c <= 1791 {
+      for k in 0 to length(shapes) / 5 - 1 {
+        if shapes[k * 5] == c {
+          set place = k * 5
+        }
+      }
+    }
+    add place to places
+  }
+  result = [] of whole
+  i = 0
+  while i < length(numbers_) {
+    p = places[i]
+    if p < 0 {
+      add numbers_[i] to result
+      set i = i + 1
+      skip
+    }
+    // The one before joins on if it can go on, and this one if it can end.
+    before = false
+    if i > 0 {
+      if numbers_[i - 1] == 1600 {
+        set before = true
+      } else if places[i - 1] >= 0 {
+        set before = shapes[places[i - 1] + 3] != 0
+      }
+    }
+    set before = before and shapes[p + 2] != 0
+    if numbers_[i] == 1604 and i + 1 < length(numbers_) {
+      // Lam and alef become one.
+      alefs = [1570, 65269, 1571, 65271, 1573, 65273, 1575, 65275]
+      both = 0
+      for k in 0 to 3 {
+        if alefs[k * 2] == numbers_[i + 1] {
+          set both = alefs[k * 2 + 1]
+        }
+      }
+      if both != 0 {
+        if before {
+          set both = both + 1
+        }
+        add both to result
+        // Nothing joins on after an alef.
+        set i = i + 2
+        skip
+      }
+    }
+    after = false
+    if i + 1 < length(numbers_) {
+      if numbers_[i + 1] == 1600 {
+        set after = true
+      } else if places[i + 1] >= 0 {
+        set after = shapes[places[i + 1] + 2] != 0
+      }
+    }
+    set after = after and shapes[p + 3] != 0
+    if before and after and shapes[p + 4] != 0 {
+      add shapes[p + 4] to result
+    } else if before {
+      add shapes[p + 2] to result
+    } else if after {
+      add shapes[p + 3] to result
+    } else {
+      add shapes[p + 1] to result
+    }
+    set i = i + 1
+  }
+  return result
+}
+
+// The letters as they stand on the screen, from left to right.
+fn turned(signs: list of text) -> list of text {
+  plain = [] of whole
+  for s in signs {
+    c = code(s)
+    if not is_vowel_sign(c) and c != 8203 and not (c >= 8204 and c <= 8207) and not (c >= 8234 and c <= 8238) {
+      add c to plain
+    }
+  }
+  numbers_ = shaped(plain)
+  ways = [] of whole
+  main_ = 0
+  for c in numbers_ {
+    w = way_of(c)
+    add w to ways
+    if main_ == 0 and w != 0 and not (c >= 48 and c <= 57) {
+      set main_ = w
+    }
+  }
+  if main_ == 0 {
+    set main_ = 2
+  }
+  // What stands between two words of the same way goes along with them.
+  last_ = main_
+  i = 0
+  while i < length(ways) {
+    if ways[i] != 0 {
+      set last_ = ways[i]
+      set i = i + 1
+      skip
+    }
+    end = i
+    while end < length(ways) and (ways[end] else 1) == 0 {
+      set end = end + 1
+    }
+    next = main_
+    if end < length(ways) {
+      set next = ways[end]
+    }
+    for k in i to end - 1 {
+      if next == last_ {
+        set ways[k] = last_
+      } else {
+        set ways[k] = main_
+      }
+    }
+    set i = end
+  }
+  // Runs of one way.
+  runs = [] of list of text
+  set i = 0
+  while i < length(numbers_) {
+    end = i
+    while end < length(numbers_) and (ways[end] else 0) == ways[i] {
+      set end = end + 1
+    }
+    one = [] of text
+    for k in i to end - 1 {
+      if ways[i] == 2 {
+        add letter(other_side(numbers_[end - 1 - k + i])) to one
+      } else {
+        add letter(numbers_[k]) to one
+      }
+    }
+    add one to runs
+    set i = end
+  }
+  result = [] of text
+  for k in 0 to length(runs) - 1 {
+    n = k
+    if main_ == 2 {
+      set n = length(runs) - 1 - k
+    }
+    for s in runs[n] {
+      add s to result
+    }
+  }
+  return result
+}

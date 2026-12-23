@@ -194,7 +194,7 @@ body Finder {
 
 // These sites want to know who asks.
 fn fetch_words(name: text, address: text) {
-  web.ask(name, "GET", address, ["User-Agent" to "Stellar Disc S (https://github.com/courier-iot/Stellar-Disc-Player)"], "")
+  web.ask(name, "GET", address, ["User-Agent" to "Stellar Disc S (https://github.com/courier-iot/Stellar-Disc-S)"], "")
 }
 
 fn artist_of(what: Quest) -> text {

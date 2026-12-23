@@ -1,0 +1,134 @@
+// Newer versions of the app: once a day it asks GitHub whether there is one, and gets and
+// installs it if someone wants that. Android only installs it if it's signed with the same key.
+use "uplink.peri"
+dock clock, files, phone, web
+
+shape Newer {
+  // Like "1.2.0", or "".
+  version: text
+  // Where the app itself is, or "" if there is only the page.
+  address: text
+  page: text
+}
+
+fn no_newer() -> Newer {
+  return Newer { version = "", address = "", page = "" }
+}
+
+fn our_repo() -> text {
+  return "courier-iot/Stellar-Disc-S"
+}
+
+body Renewal {
+  by_hand = false
+  busy = false
+  // What is known: a newer version, or words about how it went.
+  emits found_newer(what: Newer, by_hand: truth)
+  emits looked(words: text)
+  emits fetching(words: text)
+
+  on look_for_newer(hand: truth) {
+    last_ = to_whole(trim(files.read("update.day") else "")) else 0
+    if not hand and clock.now() - last_ < 86400000 {
+      return
+    }
+    set by_hand = hand
+    if not busy {
+      // What an earlier update left behind.
+      files.remove("update.apk") else { }
+    }
+    files.save("update.day", "{clock.now()}") else { }
+    web.ask("newest", "GET", "https://api.github.com/repos/{our_repo()}/releases/latest", [
+      "Accept" to "application/vnd.github+json",
+      "User-Agent" to "Stellar Disc S",
+    ], "")
+  }
+
+  // Get it, and hand it to Android.
+  on fetch(what: Newer) {
+    if busy {
+      return
+    }
+    if what.address == "" or not on_phone() {
+      phone.open(what.page)
+      return
+    }
+    set busy = true
+    files.remove("update.apk") else { }
+    emit fetching("Getting v{what.version}…")
+    web.save("update", what.address, "update.apk")
+  }
+
+  on answered(name: text, answer: text) {
+    if name == "newest" {
+      what = newest_in(answer)
+      if what.version == "" {
+        emit looked("GitHub said something I can't read")
+      } else if is_newer(what.version, trim(files.packed("version.txt") else "")) {
+        emit found_newer(what, by_hand)
+        emit looked("v{what.version} is out")
+      } else {
+        emit looked("You're up to date")
+      }
+    } else if name == "update" {
+      set busy = false
+      emit fetching("")
+      phone.install("update.apk")
+    }
+  }
+
+  on failed(name: text, why: text) {
+    if name == "newest" {
+      emit looked("I can't reach GitHub: {why}")
+    } else if name == "update" {
+      set busy = false
+      emit fetching("That didn't work: {why}")
+    }
+  }
+
+  on installed(done: truth, problem: text) {
+    files.remove("update.apk") else { }
+    if not done {
+      emit fetching("Android didn't install it: {problem}")
+    }
+  }
+}
+
+fn newest_in(answer: text) -> Newer {
+  data = read_json(answer) else {
+    return no_newer()
+  }
+  tag = trim(json_text(data, "tag_name") else "")
+  if starts(lower(tag), "v") {
+    set tag = part(tag, 1, length(tag))
+  }
+  if length(split(tag, ".")) != 3 or not is_whole(split(tag, ".")[0]) {
+    return no_newer()
+  }
+  result = Newer {
+    version = tag,
+    address = "",
+    page = "https://github.com/{our_repo()}/releases/tag/v{tag}",
+  }
+  for a in (json_list(data, "assets") else [] of Json) {
+    place = json_text(a, "browser_download_url") else ""
+    // Only from our own releases, whatever the answer says.
+    if starts(place, "https://github.com/{our_repo()}/releases/download/") and ends(lower(place), ".apk") {
+      set result.address = place
+    }
+  }
+  return result
+}
+
+fn is_newer(one: text, other: text) -> truth {
+  a = split(one, ".")
+  b = split(other, ".")
+  for i in 0 to 2 {
+    x = to_whole(a[i] else "0") else 0
+    y = to_whole(b[i] else "0") else 0
+    if x != y {
+      return x > y
+    }
+  }
+  return false
+}

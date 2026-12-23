@@ -47,19 +47,14 @@ fn tour_pages() -> list of Page {
 fn whats_new() -> list of text {
   return [
     "ADDED",
-    "• Music videos play right in Now Playing, in place of the disc. Tap for fullscreen, or pick ♪ AUDIO ONLY",
-    "• The large card on Home shows what you like: most played, a playlist, a forgotten gem, an hourly pick and more",
-    "• Move to a new phone: music, videos, playlists and settings over Wi-Fi (Settings → Archive)",
-    "• UNDO after taking songs out of the queue or a playlist, or deleting a playlist",
-    "• Slide along the right edge of the player for the volume",
-    "• Uplink: Wi-Fi only, your own yt-dlp options, nightly updates, cookies.txt, and the engine's spool-up",
-    "• Radio near you, and logos for your own stations",
-    "• Lyrics that are inside a song's file",
-    "• Assistants and other apps can ask for songs; sharing with Hub Connect S",
-    "• Long mixes and podcasts go on where you left them",
+    "• It tells you when a new version is out, and can install it (Settings → System)",
+    "• Titles in Chinese, Arabic, Persian, Urdu, Hebrew and Thai",
+    "• Swiping back on the first page shows what's behind the app, from Android 14 on",
+    "• A launch screen in the app's own dark",
     "CHANGED",
-    "• Search finds playlists, artists and albums too",
-    "• Mixes by genre, and several songs can be deleted at once",
+    "• Stellar Disc S is here to stay, as an app of its own",
+    "• Backups and moving to a new phone bring the newest settings too",
+    "• The clock and signs at the top can be read on the ink theme's paper",
   ]
 }
 

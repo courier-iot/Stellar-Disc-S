@@ -307,7 +307,7 @@ fn backup_text(songs: list of Song, version_: text, now: whole) -> text {
     }
   }
   own_ = [pair_of("pinned", to_json(pinned))]
-  for name in ["more", "rack", "sounds"] {
+  for name in ["more", "rack", "sounds", "film", "extra"] {
     words = trim(files.read("{name}.json") else "")
     if words != "" {
       add pair_of(name, words) to own_
@@ -765,7 +765,7 @@ fn settings_back(data: Json) {
   set heard.fade = max(0, min(8, (json_whole(s, "fade") else heard.fade) / 2 * 2))
   set heard.bluetooth = json_truth(s, "btAutoplay") else heard.bluetooth
   keep("listening.json", to_json(heard))
-  for name in ["more", "rack", "sounds"] {
+  for name in ["more", "rack", "sounds", "film", "extra"] {
     words = write_json(json_at(data, "s.{name}") else s)
     if words != write_json(s) {
       keep("{name}.json", words)

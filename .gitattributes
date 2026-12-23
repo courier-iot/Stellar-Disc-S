@@ -1,0 +1,2 @@
+# GitHub doesn't know Perigree yet, so without this it would call the whole app a shell script.
+tools/*.sh linguist-vendored

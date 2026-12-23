@@ -14,6 +14,8 @@
 // hero.peri    the large card, Undo, and settings that came later
 // asked.peri   "play this" from assistants and other apps
 // move.peri    moving to a new phone
+// renew.peri   newer versions of the app
+// rtl.peri     Arabic and Hebrew letters
 // tour.peri    the welcome tour, what is new, and the turbine
 // guard.peri   which options of your own yt-dlp may have
 // radio.peri   stations, and where to find them
@@ -30,6 +32,7 @@ use "uplink.peri"
 use "films.peri"
 use "hero.peri"
 use "asked.peri"
+use "renew.peri"
 use "move.peri"
 use "tour.peri"
 use "guard.peri"
@@ -174,6 +177,11 @@ body Disc {
   move_groups = [] of Party
   move_load = no_load()
   move_open = table of whole to truth
+  // A newer version of the app, and what the settings say about looking for one.
+  newer = no_newer()
+  newer_words = ""
+  // Whether going back leaves the app now: 0 isn't known yet, 1 no, 2 yes.
+  leaves_ = 0
   // A live feed is on its way, why the last one didn't work, and the page that it comes from.
   feeding = false
   feed_trouble = ""
@@ -360,6 +368,8 @@ body Disc {
   emits update()
   emits is_known(site_key: text, key: text)
   emits rules_are(what: Extra)
+  emits look_for_newer(hand: truth)
+  emits fetch_newer(what: Newer)
   emits still_here(names: table of text to truth)
   emits find_words(what: Quest)
   emits search_words(what: Quest)
@@ -532,6 +542,8 @@ body Disc {
     set extra.seen = version_
     send self.save_extra()
     files.save("closed.txt", closed_why) else { }
+    phone.dark_signs(l.page == 1)
+    clock.ring("newer", 4.0)
     send self.face_changed()
   }
 
@@ -2696,13 +2708,22 @@ body Disc {
       send self.save_extra()
     } else if what == "tour again" {
       set tour = 0
+    } else if what == "newer look" {
+      set newer_words = "Asking GitHub…"
+      emit look_for_newer(true)
+    } else if what == "newer get" {
+      emit fetch_newer(newer)
+      set sheet = ""
+    } else if what == "newer page" {
+      phone.open(newer.page)
+      set sheet = ""
     } else if what == "whats new" {
       set scrolls["sheet"] = 0.0
       set sheet = "whats new"
     } else if what == "report" {
       version_ = trim(files.packed("version.txt") else "")
       words = "**What were you doing when it closed?**\n\n\n**What the phone said**\n```\nStellar Disc S v{version_}\n{part(closed_why, 0, min(3000, length(closed_why)))}\n```"
-      phone.open("https://github.com/courier-iot/Stellar-Disc-Player/issues/new?title={web_words("Stellar Disc S v{version_} closed by itself")}&body={web_words(words)}")
+      phone.open("https://github.com/courier-iot/Stellar-Disc-S/issues/new?title={web_words("Stellar Disc S v{version_} closed by itself")}&body={web_words(words)}")
       set sheet = ""
     } else if what == "x wifi" {
       set extra.wifi = not extra.wifi
@@ -2766,6 +2787,30 @@ body Disc {
         }
       }
       set sheet = ""
+    }
+  }
+
+  // ---- newer versions ----
+
+  on newer_is(what: Newer, by_hand: truth) {
+    set newer = what
+    // By itself it only shows up once for each version, and never in the middle of something.
+    told_ = trim(files.read("update.told") else "")
+    if by_hand or told_ != what.version and sheet == "" and not open and tool == "" and tour < 0 and ask_ == "" {
+      set sheet = "newer"
+      files.save("update.told", what.version) else { }
+    }
+  }
+
+  on newer_said(words: text) {
+    set newer_words = words
+  }
+
+  on newer_comes(words: text) {
+    set newer_words = words
+    if words != "" {
+      set news = words
+      set news_left = 4.0
     }
   }
 
@@ -3508,6 +3553,8 @@ body Disc {
       send self.face_rang()
     } else if name == "land" {
       send self.land()
+    } else if name == "newer" {
+      emit look_for_newer(false)
     } else if name == "wish" {
       send self.play_asked()
     } else if name == "look" {
@@ -3777,6 +3824,10 @@ body Disc {
   on put_back_now(data: Json) {
     words = put_back(data, all_songs([] of text, edits, all_marks(marks)), clock.now())
     send self.read_all()
+    // What someone chose here about these stays.
+    set extra.toured = true
+    set extra.seen = trim(files.packed("version.txt") else "")
+    send self.save_extra()
     send self.after_return(words)
   }
 
@@ -3860,6 +3911,7 @@ body Disc {
     set small = [] of text
     set large = [] of text
     keep("visuals.json", to_json(visuals))
+    phone.dark_signs(l.page == 1)
   }
 
   // One of your own pictures as the backdrop.
@@ -5105,6 +5157,17 @@ body Disc {
     h = canvas.height()
     playing = music.playing()
     set time = time + seconds
+    // On the first page, going back leaves the app, and Android shows what's behind it.
+    first_ = shown_page != "library" or query == "" and not visuals.modern
+    set first_ = first_ and not open and sheet == "" and ask_ == "" and tool == "" and typing == ""
+    set first_ = first_ and tour < 0 and gate == "" and not searching and not selecting and not in_group
+    if first_ and leaves_ != 2 {
+      set leaves_ = 2
+      phone.back_leaves(true)
+    } else if not first_ and leaves_ != 1 {
+      set leaves_ = 1
+      phone.back_leaves(false)
+    }
     set frames = frames + 1
     pace = 0.6
     if open and rise > 0.99 {
@@ -7735,7 +7798,17 @@ body Disc {
         name = "STELLAR DISC S",
         value = version_,
         is_open = true,
-        rows = [words_("Version {version_}, made in Perigree. The first Stellar Disc goes on next to it until this one can do everything.")],
+        rows = [words_("Version {version_}, made in Perigree.")],
+      } to folds_
+      looks = newer_words
+      if looks == "" {
+        set looks = "Asks GitHub once a day by itself"
+      }
+      add Fold {
+        name = "UPDATES",
+        value = "v{version_}",
+        is_open = true,
+        rows = [link_to("Check for updates", looks, "newer look", 0)],
       } to folds_
       add Fold {
         name = "OTHER APPS",
@@ -9215,6 +9288,8 @@ body Disc {
       set tall = min(h - 60.0, 640.0)
     } else if sheet == "crash" {
       set tall = 290.0
+    } else if sheet == "newer" {
+      set tall = 230.0
     } else if sheet == "edit" {
       set tall = 456.0
     } else if sheet == "match" {
@@ -9255,6 +9330,8 @@ body Disc {
       send self.draw_news(left, y, wide_, h)
     } else if sheet == "crash" {
       send self.draw_crash(left, y, wide_)
+    } else if sheet == "newer" {
+      send self.draw_newer(left, y, wide_)
     } else if sheet == "edit" {
       send self.draw_edit(left, y, wide_)
     } else if sheet == "match" {
@@ -9516,6 +9593,29 @@ body Disc {
     } to making
     canvas.everywhere()
     set limits["sheet"] = max(0.0, ry + 60.0 + (scrolls["sheet"] else 0.0) - h)
+  }
+
+  on draw_newer(left: real, y: real, w: real) {
+    neon("v{newer.version} IS OUT", left + 20.0, y + 26.0, 20.0, w, l.one, l)
+    ry = y + 66.0
+    for row in rows_of("You have v{trim(files.packed("version.txt") else "")}. Your songs, playlists and settings stay. Android asks before it installs anything.", 14.0, 2, w - 40.0, 4, l) {
+      say(row, left + 20.0, ry, 14.0, 2, 0.2, l.high, l)
+      set ry = ry + 20.0
+    }
+    set ry = ry + 14.0
+    names = ["GET IT", "SEE THE PAGE", "LATER"]
+    acts = ["newer get", "newer page", "shade"]
+    x = left + 20.0
+    for i in 0 to 2 {
+      wide_ = chip_width(names[i], l)
+      if x + wide_ > left + w - 16.0 {
+        set x = left + 20.0
+        set ry = ry + 40.0
+      }
+      chip(names[i], x, ry, i == 0, l.one, l)
+      add Zone { x = x, y = ry - 5.0, w = wide_, h = 40.0, what = acts[i], n = 0 } to making
+      set x = x + wide_ + 8.0
+    }
   }
 
   on draw_crash(left: real, y: real, w: real) {
@@ -10824,6 +10924,15 @@ mission {
   link clock.rang -> uplink.rang
   link web.answered -> uplink.answered
   link web.failed -> uplink.failed
+  renewal = launch Renewal
+  link disc.look_for_newer -> renewal.look_for_newer
+  link disc.fetch_newer -> renewal.fetch
+  link renewal.found_newer -> disc.newer_is
+  link renewal.looked -> disc.newer_said
+  link renewal.fetching -> disc.newer_comes
+  link web.answered -> renewal.answered
+  link web.failed -> renewal.failed
+  link phone.installed -> renewal.installed
   finder = launch Finder
   link disc.find_words -> finder.find_words
   link disc.search_words -> finder.search

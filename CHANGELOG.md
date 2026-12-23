@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.0.0
+
+Stellar Disc S is here to stay, as an app of its own.
+
+### Added
+- Once a day it looks on GitHub for a newer version, and can get and install it. *Settings → System* does it right away
+- Titles in Simplified and Traditional Chinese, Arabic, Persian, Urdu, Hebrew and Thai
+- Swiping back on the first page shows what is behind the app, from Android 14 on
+- A launch screen in the app's own dark
+
+### Removed
+- Nothing
+
+### Changed
+- Backups and moving to a new phone bring the settings of v0.9.0 too: the large card, Uplink's options and videos
+- The clock and signs at the top are dark on the ink theme's paper
+- Going back on the first page leaves the app open in the background, also when nothing plays
+- Reports after a crash go to this app's own page
+- Needs Perigree v0.36.0
+
 ## v0.9.0
 
 The match: what the first Stellar Disc could do and this one couldn't.
