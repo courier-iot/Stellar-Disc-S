@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.6.0
+
+### Added
+- All backdrops of the original for the player: 8 drawn ones, 13 photos, and one of your own
+- The ink theme: paper or charcoal, in red, blue or pure ink, with comic lettering
+- A settings page with visuals, audio, Uplink, archive and system
+- Pure black, stars that stand still, and starting with the library
+- One song fading into the next, for 2 to 8 seconds
+- Going on by itself when Bluetooth headphones or a car connect
+- Gestures & tips, and credits
+
+### Removed
+- The small settings sheet, because everything in it is on the new page
+
+### Changed
+- The FX rack goes back to the settings if you came from there
+- Needs Perigree v0.32.0
+
 ## v0.5.3
 
 ### Added

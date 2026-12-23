@@ -1,0 +1,16 @@
+The pictures in scenes/ are used under these terms, and were made smaller.
+
+Carina nebula: NASA, ESA, N. Smith (UC Berkeley) & the Hubble Heritage Team. Public domain.
+Spiral galaxy: ESA/Hubble & NASA. CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+Deep field: NASA, ESA, S. Beckwith (STScI) & the HUDF Team. Public domain.
+Saturn, Saturn close-up: NASA/JPL-Caltech/Space Science Institute (PIA17172). Public domain.
+Primordial black holes: NASA's Goddard Space Flight Center. Public domain.
+ISS window: NASA, via Unsplash. Unsplash License.
+Eclipse: Tyler van der Hoeven, via Unsplash. Unsplash License.
+Warp drive (photo): Casey Horner, via Unsplash. Unsplash License.
+Neon city: Valentin Beauvais, via Unsplash. Unsplash License.
+Tokyo from above: Pawel Nolbert, via Unsplash. Unsplash License.
+Night train: Andre Benz, via Unsplash. Unsplash License.
+Kabukicho: Sérgio Rola, via Unsplash. Unsplash License.
+
+The Unsplash License is at https://unsplash.com/license

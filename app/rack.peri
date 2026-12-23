@@ -201,10 +201,10 @@ fn fader_middle(n: whole) -> truth {
   return n < 100 or n == 103
 }
 
-fn draw_fader(much: real, middle: truth, x: real, y: real, w: real, color: whole, on_: truth) {
+fn draw_fader(much: real, middle: truth, x: real, y: real, w: real, color: whole, on_: truth, l: Look) {
   c = color
   if not on_ {
-    set c = low()
+    set c = l.low
   }
   canvas.round_box(x, y - 2.0, w, 4.0, 2.0, faint(c, 0.25))
   at = x + w * max(0.0, min(1.0, much))
@@ -217,7 +217,7 @@ fn draw_fader(much: real, middle: truth, x: real, y: real, w: real, color: whole
   if abs(at - from) > 1.0 {
     canvas.round_box(left, y - 2.0, abs(at - from), 4.0, 2.0, c)
   }
-  if on_ {
+  if on_ and l.page == 0 {
     canvas.glow(at, y, 15.0, faint(c, 0.5))
   }
   canvas.circle(at, y, 8.0, c)
@@ -229,9 +229,9 @@ fn draw_fold(name: text, value: text, is_open: truth, x: real, y: real, w: real,
   if is_open {
     set much = 0.6
   }
-  glass(x, y, w, h, 10.0, faint(l.one, much), 0.0, faint(panel(), 0.85))
-  say_fit(name, x + 14.0, y + 10.0, 11.0, 1, 1.5, w - 44.0, l.one)
-  say_fit(value, x + 14.0, y + 30.0, 12.0, 0, 0.0, w - 28.0, high())
+  glass(x, y, w, h, 10.0, faint(l.one, much), 0.0, faint(l.panel, 0.85), l)
+  say_fit(name, x + 14.0, y + 10.0, 11.0, 1, 1.5, w - 44.0, l.one, l)
+  say_fit(value, x + 14.0, y + 30.0, 12.0, 0, 0.0, w - 28.0, l.high, l)
   what = "keyboard_arrow_down"
   if is_open {
     set what = "keyboard_arrow_up"
@@ -244,12 +244,12 @@ fn card_high(i: whole) -> real {
   return [100.0, 142.0, 142.0, 314.0, 126.0, 208.0][i]
 }
 
-fn draw_note(words: text, x: real, y: real, w: real) {
+fn draw_note(words: text, x: real, y: real, w: real, l: Look) {
   if words == "" {
     return
   }
-  rows = rows_of(words, 11.0, 2, w, 2)
+  rows = rows_of(words, 11.0, 2, w, 2, l)
   for i in 0 to length(rows) - 1 {
-    say(rows[i], x, y + to_real(i) * 15.0, 11.0, 2, 0.2, low())
+    say(rows[i], x, y + to_real(i) * 15.0, 11.0, 2, 0.2, l.low, l)
   }
 }

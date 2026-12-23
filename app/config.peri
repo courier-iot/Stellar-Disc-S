@@ -1,0 +1,386 @@
+// The settings: folds with rows in them. A page is put together as a list, and drawn as one.
+
+// A row: "switch", "link", "chips", "words", "warn", "accents", "inks" or "scenes".
+shape Row {
+  kind: text
+  title: text
+  note: text
+  what: text
+  n: whole
+  on_: truth
+  names: list of text
+}
+
+shape Fold {
+  name: text
+  // What it's set to, shown while it's closed.
+  value: text
+  is_open: truth
+  rows: list of Row
+}
+
+// What came later than the other settings: seconds of fading, and playing when Bluetooth comes.
+shape Listening {
+  fade: whole
+  bluetooth: truth
+}
+
+fn row_(kind: text, title: text, note: text, what: text, n: whole, on_: truth) -> Row {
+  return Row {
+    kind = kind,
+    title = title,
+    note = note,
+    what = what,
+    n = n,
+    on_ = on_,
+    names = [] of text,
+  }
+}
+
+fn switch_(title: text, note: text, what: text, on_: truth) -> Row {
+  return row_("switch", title, note, what, 0, on_)
+}
+
+fn link_to(title: text, note: text, what: text, n: whole) -> Row {
+  return row_("link", title, note, what, n, false)
+}
+
+fn words_(note: text) -> Row {
+  return row_("words", "", note, "", 0, false)
+}
+
+// Chips; 'lit' is the one that's on, or -1.
+fn chips_(names: list of text, what: text, lit: whole) -> Row {
+  r = row_("chips", "", "", what, lit, false)
+  set r.names = names
+  return r
+}
+
+fn accents_across(room: real) -> whole {
+  return max(4, floor(room / 72.0))
+}
+
+fn scenes_across(room: real) -> whole {
+  return max(3, floor(room / 84.0))
+}
+
+fn scene_high(room: real) -> real {
+  return (room / to_real(scenes_across(room)) - 6.0) / 0.72
+}
+
+fn rows_needed(count: whole, across: whole) -> real {
+  return to_real((count + across - 1) / across)
+}
+
+fn row_high(r: Row, room: real, l: Look) -> real {
+  if r.kind == "switch" or r.kind == "link" {
+    space = room - 60.0
+    if r.kind == "link" {
+      set space = room - 24.0
+    }
+    if r.note == "" {
+      return 36.0
+    }
+    return 32.0 + to_real(length(rows_of(r.note, 12.0, 2, space, 6, l))) * 16.0
+  }
+  if r.kind == "words" or r.kind == "warn" {
+    return 8.0 + to_real(length(rows_of(r.note, 12.0, 2, room, 6, l))) * 16.0
+  }
+  if r.kind == "chips" {
+    return to_real(chip_rows(r.names, room, l)) * 38.0 + 6.0
+  }
+  if r.kind == "accents" {
+    return rows_needed(length(all_looks()), accents_across(room)) * 62.0
+  }
+  if r.kind == "inks" {
+    return 64.0
+  }
+  return rows_needed(length(all_scenes()), scenes_across(room)) * (scene_high(room) + 38.0)
+}
+
+fn fold_high(f: Fold, room: real, l: Look) -> real {
+  if not f.is_open {
+    return 46.0
+  }
+  high_ = 58.0
+  for r in f.rows {
+    set high_ = high_ + row_high(r, room - 32.0, l)
+  }
+  return high_
+}
+
+fn fold_frame(f: Fold, x: real, y: real, w: real, high_: real, l: Look) {
+  much = 0.3
+  if f.is_open {
+    set much = 0.6
+  }
+  glass(x, y, w, high_, 14.0, faint(l.one, much), 0.0, faint(l.panel, 0.85), l)
+  what = "keyboard_arrow_down"
+  if f.is_open {
+    set what = "keyboard_arrow_up"
+  }
+  icon(what, x + 12.0, y + 13.0, 20.0, l.one)
+  say(f.name, x + 38.0, y + 14.0, 13.0, 1, 2.0, l.one, l)
+  if not f.is_open and f.value != "" {
+    left = x + 50.0 + wide(f.name, 13.0, 1, 2.0, l)
+    t = fit(upper(f.value), 10.0, 0, 1.0, min(170.0, x + w - 14.0 - left), l)
+    say(t, x + w - 14.0 - wide(t, 10.0, 0, 1.0, l), y + 17.0, 10.0, 0, 1.0, l.low, l)
+  }
+}
+
+// Everything but what needs layers.
+fn draw_setting(r: Row, x: real, y: real, w: real, l: Look) {
+  if r.kind == "switch" or r.kind == "link" {
+    space = w - 60.0
+    if r.kind == "link" {
+      set space = w - 24.0
+    }
+    say_fit(r.title, x, y + 7.0, 14.0, 3, 0.2, space, l.high, l)
+    cy = y + 26.0
+    middle = y + row_high(r, w, l) / 2.0
+    if r.note != "" {
+      for t in rows_of(r.note, 12.0, 2, space, 6, l) {
+        say(t, x, cy, 12.0, 2, 0.2, l.low, l)
+        set cy = cy + 16.0
+      }
+    }
+    if r.kind == "link" {
+      say("›", x + w - 12.0, middle - 14.0, 20.0, 2, 0.0, l.one, l)
+    } else {
+      toggle(x + w - 48.0, middle - 13.0, r.on_, l)
+    }
+  } else if r.kind == "words" or r.kind == "warn" {
+    color = l.low
+    if r.kind == "warn" {
+      set color = l.red
+    } else if r.on_ {
+      set color = l.one
+    }
+    cy = y + 5.0
+    for t in rows_of(r.note, 12.0, 2, w, 6, l) {
+      say(t, x, cy, 12.0, 2, 0.2, color, l)
+      set cy = cy + 16.0
+    }
+  } else if r.kind == "chips" {
+    end = chips_at(r.names, r.n, x, y, w, l)
+    if end < 0.0 {
+      return
+    }
+  } else if r.kind == "accents" {
+    across = accents_across(w)
+    step = w / to_real(across)
+    all = all_looks()
+    for i in 0 to length(all) - 1 {
+      cx = x + (to_real(i mod across) + 0.5) * step
+      cy = y + to_real(i / across) * 62.0 + 24.0
+      canvas.circle(cx, cy, 18.0, canvas.linear(cx - 13.0, cy - 13.0, cx + 13.0, cy + 13.0, [all[i].one, all[i].two]))
+      color = l.low
+      if i == r.n {
+        canvas.ring(cx, cy, 18.0, 2.0, l.high)
+        set color = all[i].one
+      }
+      say_middle(split(all[i].name, " ")[0], cx, cy + 22.0, 9.0, 1, 0.0, color, l)
+    }
+  } else if r.kind == "inks" {
+    all = inks(r.on_)
+    for i in 0 to length(all) - 1 {
+      cx = x + 30.0 + to_real(i) * 76.0
+      canvas.box(cx - 18.0, y + 4.0, 36.0, 36.0, all[i].one)
+      thick = 1.5
+      color = l.low
+      if i == r.n {
+        set thick = 3.0
+        set color = l.high
+      }
+      cut(cx - 18.0, y + 4.0, 36.0, 36.0, 0.0, l)
+      canvas.stroke(thick, l.line)
+      say_middle(["RED INK", "BLUE INK", "PURE INK"][i], cx, y + 45.0, 11.0, 1, 0.5, color, l)
+    }
+  }
+}
+
+fn toggle(x: real, y: real, on_: truth, l: Look) {
+  if on_ {
+    canvas.round_box(x, y, 48.0, 26.0, 13.0, l.one)
+    canvas.circle(x + 35.0, y + 13.0, 9.0, l.void)
+  } else {
+    canvas.round_box(x, y, 48.0, 26.0, 13.0, faint(l.low, 0.5))
+    canvas.round_box(x + 1.5, y + 1.5, 45.0, 23.0, 11.5, l.panel)
+    canvas.circle(x + 13.0, y + 13.0, 7.0, l.low)
+  }
+}
+
+// Where the rows of a fold can be touched.
+fn row_zones(r: Row, x: real, y: real, w: real, l: Look) -> list of Zone {
+  zones = [] of Zone
+  if r.kind == "switch" or r.kind == "link" {
+    add Zone {
+      x = x - 16.0,
+      y = y,
+      w = w + 32.0,
+      h = row_high(r, w, l),
+      what = r.what,
+      n = r.n,
+    } to zones
+  } else if r.kind == "chips" {
+    return chip_zones(r.names, r.what, [] of whole, x, y, w, l)
+  } else if r.kind == "accents" {
+    across = accents_across(w)
+    step = w / to_real(across)
+    for i in 0 to length(all_looks()) - 1 {
+      add Zone {
+        x = x + to_real(i mod across) * step,
+        y = y + to_real(i / across) * 62.0,
+        w = step,
+        h = 62.0,
+        what = "look",
+        n = i,
+      } to zones
+    }
+  } else if r.kind == "inks" {
+    for i in 0 to 2 {
+      add Zone {
+        x = x - 8.0 + to_real(i) * 76.0,
+        y = y,
+        w = 76.0,
+        h = 64.0,
+        what = "ink",
+        n = i,
+      } to zones
+    }
+  } else if r.kind == "scenes" {
+    across = scenes_across(w)
+    step = w / to_real(across)
+    tall = scene_high(w) + 38.0
+    for i in 0 to length(all_scenes()) - 1 {
+      add Zone {
+        x = x + to_real(i mod across) * step,
+        y = y + to_real(i / across) * tall,
+        w = step,
+        h = tall,
+        what = "scene",
+        n = i,
+      } to zones
+    }
+  }
+  return zones
+}
+
+// One of the squares on the first page.
+fn draw_tile(number: text, sign_: text, name: text, value: text, away_: truth, x: real, y: real, w: real, h: real, l: Look) {
+  glass(x, y, w, h, 14.0, faint(l.one, 0.6), 6.0, faint(l.panel, 0.85), l)
+  say("// {number}", x + 14.0, y + 12.0, 10.0, 0, 2.0, l.low, l)
+  mark = "›"
+  if away_ {
+    set mark = "↗"
+  }
+  say(mark, x + w - 26.0, y + 7.0, 16.0, 2, 0.0, l.ink, l)
+  say(sign_, x + 14.0, y + h - 74.0, 22.0, 2, 0.0, l.one, l)
+  say(name, x + 14.0, y + h - 43.0, 13.0, 1, 2.0, l.high, l)
+  say_fit(value, x + 14.0, y + h - 24.0, 11.0, 2, 0.2, w - 24.0, l.low, l)
+}
+
+// ---- pages to read ----
+
+shape Credit {
+  name: text
+  by: text
+  rights: text
+  address: text
+}
+
+fn credit(name: text, by: text, rights: text, address: text) -> Credit {
+  return Credit { name = name, by = by, rights = rights, address = address }
+}
+
+fn made_with() -> list of Credit {
+  return [
+    credit("Perigree", "The language this app is written in", "Open source", "https://github.com/courier-iot/Perigree"),
+    credit("yt-dlp", "The downloader behind Uplink", "The Unlicense", "https://github.com/yt-dlp/yt-dlp"),
+    credit("FFmpeg", "Audio conversion", "LGPL / GPL", "https://ffmpeg.org"),
+    credit("Python", "Runs yt-dlp", "PSF License", "https://www.python.org"),
+    credit("Material Icons", "The signs on buttons", "Apache-2.0", "https://github.com/google/material-design-icons"),
+    credit("Bangers", "Comic lettering for the ink theme", "SIL OFL 1.1", "https://github.com/googlefonts/bangers"),
+    credit("Roboto, Noto Sans, JetBrains Mono", "The other letters", "SIL OFL 1.1", "https://fonts.google.com"),
+    credit("DejaVu", "Special signs", "Free license", "https://dejavu-fonts.github.io"),
+    credit("Radio Browser", "The community station directory", "Free, open API", "https://www.radio-browser.info"),
+    credit("SomaFM", "Listener-supported, ad-free stations", "List by SomaFM", "https://somafm.com"),
+    credit("Icecast directory", "Stations that list themselves", "Xiph.Org", "https://dir.xiph.org"),
+    credit("LRCLIB", "Online lyrics", "Free API", "https://lrclib.net"),
+  ]
+}
+
+fn photos_by() -> list of Credit {
+  return [
+    credit("Carina nebula", "NASA, ESA, N. Smith (UC Berkeley) & the Hubble Heritage Team", "Public domain", "https://science.nasa.gov/mission/hubble/"),
+    credit("Spiral galaxy", "ESA/Hubble & NASA", "CC BY 4.0", "https://esahubble.org/images/"),
+    credit("Deep field", "NASA, ESA, S. Beckwith (STScI) & the HUDF Team", "Public domain", "https://science.nasa.gov/mission/hubble/"),
+    credit("Saturn & Saturn close-up", "NASA/JPL-Caltech/Space Science Institute (PIA17172)", "Public domain", "https://photojournal.jpl.nasa.gov/catalog/PIA17172"),
+    credit("Primordial black holes", "NASA's Goddard Space Flight Center", "Public domain", "https://svs.gsfc.nasa.gov/14524"),
+    credit("ISS window", "NASA, via Unsplash", "Unsplash License", "https://unsplash.com/photos/space-shuttle-view-outside-the-earth-CpHNKNRwXps"),
+    credit("Eclipse", "Tyler van der Hoeven, via Unsplash", "Unsplash License", "https://unsplash.com/photos/solar-eclipse-with-diamond-ring-effect-_ok8uVzL2gI"),
+    credit("Warp drive (photo)", "Casey Horner, via Unsplash", "Unsplash License", "https://unsplash.com/photos/timelapse-photography-of-warped-lines-RmoWqDCqN2E"),
+    credit("Neon city", "Valentin Beauvais, via Unsplash", "Unsplash License", "https://unsplash.com/photos/wet-street-at-night-in-tokyo-yVUQlyRlJSw"),
+    credit("Tokyo from above", "Pawel Nolbert, via Unsplash", "Unsplash License", "https://unsplash.com/photos/timelapse-photography-of-vehicles-and-buildings-4u2U8EO9OzY"),
+    credit("Night train", "Andre Benz, via Unsplash", "Unsplash License", "https://unsplash.com/photos/narrow-japanese-street-at-night-qi2hmCwlhcE"),
+    credit("Kabukicho", "Sérgio Rola, via Unsplash", "Unsplash License", "https://unsplash.com/photos/roadway-beside-commercial-buildings-bVM7IO7pt7s"),
+  ]
+}
+
+// Every gesture: the name of a group, and then pairs of what to do and what it does.
+fn tips_() -> list of list of text {
+  return [
+    [
+      "NOW PLAYING",
+      "Swipe left / right",
+      "Next or previous song",
+      "Double-tap the disc",
+      "Play or pause",
+      "Hold the disc",
+      "Open the queue",
+      "Swipe up",
+      "Show the lyrics",
+      "Swipe down",
+      "Close the player",
+    ],
+    [
+      "SMALL PLAYER",
+      "Swipe left / right",
+      "Next or previous song",
+      "Swipe up or tap",
+      "Open Now Playing",
+    ],
+    [
+      "LIBRARY",
+      "Hold a song",
+      "Queue, playlist, share, delete",
+      "Drag the letters",
+      "Jump to a letter",
+      "♥ in Now Playing",
+      "Add the song to Favourites",
+    ],
+    [
+      "RADIO",
+      "Swipe the disc",
+      "Next or previous station",
+      "Hold a station",
+      "Its website and its link",
+    ],
+    [
+      "NOTIFICATION & WIDGET",
+      "♥ button",
+      "Add what's playing to Favourites",
+      "Shuffle button",
+      "Turn shuffle on or off",
+      "Resize the widget",
+      "Small, wide and large layouts",
+    ],
+    [
+      "SHARING",
+      "Share a link to the app",
+      "Opens Uplink, ready to go",
+      "Swap",
+      "Playlists to a phone nearby",
+    ],
+  ]
+}

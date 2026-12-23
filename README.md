@@ -4,7 +4,7 @@
 [Perigree](https://github.com/courier-iot/Perigree). It's an app of its own and installs next to the
 original. When it can do everything the original can, the S goes away.
 
-**What it does now (v0.5.3)**
+**What it does now (v0.6.0)**
 
 - Front page with regular picks from your listening, lists that make themselves, and pinned songs
 - Uplink: paste or share a link from YouTube, SoundCloud, Bandcamp and 1,000+ other sites, and the song lands in
@@ -16,6 +16,8 @@ original. When it can do everything the original can, the S goes away.
   hotspot, with a QR code or a typed one. Or share it as a list of links, or as an `.m3u` file
 - FX rack: an equalizer with ten presets, bass, surround, loudness, reverb, balance, speed, pitch and volume
   leveling, and your own sounds to save and come back to
+- 22 backdrops for the player, drawn, photos or your own, nine colors, and an ink theme on paper or charcoal
+- Songs that fade into each other, and playing by itself when Bluetooth connects
 - A widget in three sizes. Its buttons work without opening the app, even if it isn't running
 - Lyrics that go along with the song: found online, searched by hand, pasted or from an `.lrc` file
 - Bars and a disc that move with the real sound, if you turn that on
@@ -36,7 +38,7 @@ original. When it can do everything the original can, the S goes away.
 - Videos, subtitles, live feeds and extra yt-dlp options in Uplink; lyrics that are inside music files
 - Mixes by genre, and deleting several songs at once
 - Swap with the original Stellar Disc: only lists of links work between the two
-- Other backdrops, the Ink theme, changing song info, backups and statistics
+- Changing song info, backups, statistics, and moving to a new phone
 
 ## Build it
 
@@ -62,6 +64,8 @@ perigree run app/main.peri --with pack --name "Stellar Disc S"
 | `app/main.peri` | the player: what is played, what is shown, and what fingers do |
 | `app/look.peri` | colors, letters, panels and planets |
 | `app/space.peri` | the stars and the neon sun |
+| `app/scenes.peri` | the backdrops of the player, and paper |
+| `app/config.peri` | the pieces of the settings, credits and tips |
 | `app/tunes.peri` | the library, its groups and your taste |
 | `app/lyrics.peri` | finding lyrics and reading the times in them |
 | `app/uplink.peri` | getting songs from links with yt-dlp, behind a wall |
@@ -71,9 +75,9 @@ perigree run app/main.peri --with pack --name "Stellar Disc S"
 | `app/face.peri` | the widget |
 | `app/icons.peri` | the icons as curves |
 | `tools/uplink_tools.sh` | gets Python, FFmpeg and yt-dlp for the phone app |
-| `pack/` | fonts, and the licenses of what others made |
+| `pack/` | fonts, pictures for the backdrops, and the licenses of what others made |
 
 ## License
 
-GPL-3.0, like Stellar Disc. The fonts (Roboto, JetBrains Mono, Noto Sans JP and KR, DejaVu) and Google's
+GPL-3.0, like Stellar Disc. The fonts (Roboto, JetBrains Mono, Bangers, Noto Sans JP and KR, DejaVu), the photos and Google's
 Material icons have their own licenses, which are in `pack/licenses`.

@@ -1,0 +1,969 @@
+// The scenes behind the player: some are drawn here, and some are photos. Each has parts that
+// stand still, which are drawn once on a layer, and parts that move.
+
+shape Scene {
+  id: text
+  name: text
+  // The picture, or "" for a drawn scene. "yours" is one of your own.
+  photo: text
+  // How a picture fits: 0 fills the screen, 1 is as wide as it, and 2 is around the disc.
+  fit: whole
+  // How much it wanders, from 0.0 to 1.0.
+  drift: real
+  // What moves in front: "", space, corona, zoom, glare, rain, neon or grain.
+  life: text
+  behind: whole
+}
+
+fn drawn(id: text, name: text) -> Scene {
+  return Scene { id = id, name = name, photo = "", fit = 0, drift = 0.0, life = "", behind = 0 }
+}
+
+fn photo(id: text, name: text, fit_: whole, drift: real, life: text, behind: whole) -> Scene {
+  return Scene {
+    id = id,
+    name = name,
+    photo = "scenes/{id}.jpg",
+    fit = fit_,
+    drift = drift,
+    life = life,
+    behind = hex(behind),
+  }
+}
+
+fn all_scenes() -> list of Scene {
+  yours = photo("yours", "Your photo", 0, 0.6, "space", 0)
+  set yours.photo = "yours"
+  return [
+    drawn("synthwave", "Synthwave"),
+    drawn("moonwave", "Moonwave"),
+    photo("nebula", "Carina nebula", 0, 1.0, "space", 0),
+    photo("galaxy", "Spiral galaxy", 0, 1.0, "space", 0),
+    photo("deepfield", "Deep field", 0, 0.8, "space", 0),
+    photo("saturn", "Saturn", 1, 0.0, "space", 263434),
+    photo("saturn_close", "Saturn close-up", 0, 1.0, "space", 263434),
+    photo("eclipse", "Eclipse", 2, 0.0, "corona", 66573),
+    photo("pbh", "Primordial black holes", 0, 0.8, "", 0),
+    drawn("black_hole", "Black hole"),
+    drawn("pulsar", "Pulsar"),
+    drawn("gas", "Nebula"),
+    drawn("aurora", "Aurora"),
+    drawn("warp", "Warp drive"),
+    photo("warp_photo", "Warp drive (photo)", 0, 0.0, "zoom", 0),
+    photo("iss", "ISS window", 1, 0.0, "glare", 0),
+    drawn("cockpit", "Fighter cockpit"),
+    photo("neoncity", "Neon city", 0, 0.0, "rain", 0),
+    photo("kabukicho", "Kabukicho", 0, 0.0, "neon", 0),
+    photo("night_train", "Night train", 0, 0.0, "grain", 0),
+    photo("tokyo_above", "Tokyo from above", 0, 0.6, "", 0),
+    yours,
+  ]
+}
+
+fn scene_at(id: text) -> whole {
+  all = all_scenes()
+  for i in 0 to length(all) - 1 {
+    if all[i].id == id {
+      return i
+    }
+  }
+  return 0
+}
+
+// Where the disc is, because some pictures line up with it.
+shape Middle {
+  x: real
+  y: real
+  r: real
+}
+
+fn disc_place(w: real, h: real) -> Middle {
+  room = w - 48.0
+  low_ = h - 300.0
+  x = w / 2.0
+  y = (64.0 + low_) / 2.0
+  across = min(room, low_ - 64.0)
+  if w > h {
+    set room = (w - 68.0) / 2.0
+    set x = 24.0 + room / 2.0
+    set across = min(room, h - 90.0)
+    set y = 60.0 + (h - 76.0) / 2.0
+  }
+  return Middle { x = x, y = y, r = max(80.0, across) * 0.43 * 0.8 }
+}
+
+// A number from 0.0 to 1.0 that looks like chance, but is always the same for the same seed.
+fn chance(seed: whole) -> real {
+  a = (abs_whole(seed) mod 1000003 * 48271 + 11) mod 2147483647
+  b = (a * 48271 + 7) mod 2147483647
+  return to_real(b / 13 mod 100000) / 100000.0
+}
+
+fn abs_whole(n: whole) -> whole {
+  if n < 0 {
+    return -n
+  }
+  return n
+}
+
+// The rest after whole steps, always from 0.0 to 1.0.
+fn rest_of(x: real) -> real {
+  return x - to_real(floor(x))
+}
+
+fn wave(x: real) -> real {
+  return sin(x * 57.29578)
+}
+
+fn ring_of(x: real, y: real, rx: real, ry: real, tilt: real, from: real, much: real) {
+  canvas.new_path()
+  steps = 32
+  for i in 0 to steps {
+    a = from + much * to_real(i) / to_real(steps)
+    u = cos(a) * rx
+    v = sin(a) * ry
+    px = x + u * cos(tilt) - v * sin(tilt)
+    py = y + u * sin(tilt) + v * cos(tilt)
+    if i == 0 {
+      canvas.move_to(px, py)
+    } else {
+      canvas.line_to(px, py)
+    }
+  }
+}
+
+fn oval(x: real, y: real, w: real, h: real, color: whole) {
+  ring_of(x, y, w / 2.0, h / 2.0, 0.0, 0.0, 360.0)
+  canvas.close_path()
+  canvas.fill(color)
+}
+
+// ---- the parts that stand still ----
+
+fn scene_still(s: Scene, picture: whole, w: real, h: real, m: Middle, l: Look) {
+  if s.photo != "" {
+    canvas.clear(s.behind)
+    if picture != 0 and s.drift == 0.0 and s.life != "zoom" {
+      show_photo(s, picture, 0.0, w, h, m, 0.0)
+      shades(0.0, w, h, l)
+    }
+    return
+  }
+  if s.id == "synthwave" {
+    sunset(w, h, floor_at(h), l)
+  } else if s.id == "moonwave" {
+    still_moon(w, h, l)
+  } else if s.id == "gas" {
+    canvas.clear(l.void)
+  } else if s.id == "warp" {
+    canvas.clear(l.void)
+    r = max(w, h) * 0.4
+    canvas.circle(w / 2.0, h * 0.4, r, canvas.radial(w / 2.0, h * 0.4, r, [faint(l.one, 0.35), faint(l.ink, 0.08), faint(l.ink, 0.0)]))
+  } else if s.id == "aurora" {
+    canvas.clear(l.void)
+    canvas.new_path()
+    canvas.move_to(0.0, h)
+    canvas.line_to(0.0, h * 0.8)
+    x = 0.0
+    i = 0
+    while x < w {
+      set x = x + w * (0.06 + chance(300 + i) * 0.08)
+      canvas.line_to(x, h * (0.72 + chance(400 + i) * 0.1))
+      set i = i + 1
+    }
+    canvas.line_to(x, h)
+    canvas.close_path()
+    canvas.fill(hex(328460))
+    canvas.stroke(1.0, faint(l.one, 0.35))
+  } else if s.id == "black_hole" {
+    still_hole(w, h, l)
+  } else if s.id == "cockpit" {
+    still_cockpit(w, h, l)
+  }
+}
+
+fn still_moon(w: real, h: real, l: Look) {
+  horizon = h * 0.7
+  canvas.box(0.0, 0.0, w, horizon, canvas.linear(0.0, 0.0, 0.0, horizon, [hex(131850), hex(658724), hex(1708600)]))
+  x = w * 0.68
+  y = h * 0.19
+  r = w * 0.17
+  pale = hex(14542591)
+  canvas.circle(x, y, r * 3.4, canvas.radial(x, y, r * 3.4, [faint(pale, 0.22), faint(l.one, 0.06), faint(l.one, 0.0)]))
+  canvas.circle(x, y, r, canvas.radial(x - r * 0.35, y - r * 0.35, r * 1.5, [hex(16185599), hex(13357802), hex(9081526)]))
+  across = [-0.3, 0.25, 0.1, -0.05, 0.42]
+  down_ = [-0.1, 0.3, -0.38, 0.45, -0.05]
+  sizes = [0.18, 0.12, 0.09, 0.07, 0.1]
+  for i in 0 to 4 {
+    canvas.circle(x + across[i] * r, y + down_[i] * r, r * sizes[i], faint(hex(7239577), 0.28))
+  }
+  // A sleeping city, in two rows.
+  for row in 0 to 1 {
+    at = -0.02
+    i = row * 100
+    while at < 1.0 {
+      house = 0.05 + chance(i * 3 + 21) * 0.08
+      tall = (0.18 + chance(i * 3 + 22) * 0.2) * 0.75
+      color = hex(723746)
+      if row == 1 {
+        set tall = (0.1 + chance(i * 3 + 22) * 0.22) * 0.5
+        set color = hex(329231)
+      }
+      left = at * w
+      top = horizon - tall * h
+      canvas.box(left, top, house * w, tall * h, color)
+      if row == 1 {
+        // Some windows are still lit.
+        cell = max(3.0, w / 68.0)
+        ny = 1
+        while top + to_real(ny) * cell < horizon - cell {
+          nx = 0
+          while to_real(nx) * cell + cell * 1.2 < house * w {
+            n = i * 4096 + ny * 64 + nx
+            if chance(n) < 0.12 {
+              lamp = hex(16763001)
+              if chance(n + 7) < 0.5 {
+                set lamp = l.one
+              }
+              canvas.box(left + cell * (0.6 + to_real(nx)), top + to_real(ny) * cell, cell * 0.4, cell * 0.5, faint(lamp, 0.1 + 0.35 * chance(n + 9)))
+            }
+            set nx = nx + 1
+          }
+          set ny = ny + 1
+        }
+      }
+      set at = at + house + chance(i * 3 + 23) * 0.01
+      set i = i + 1
+    }
+  }
+  canvas.box(0.0, horizon, w, h - horizon, canvas.linear(0.0, horizon, 0.0, h, [hex(657954), l.void]))
+  for i in -14 to 14 {
+    canvas.line(w / 2.0 + to_real(i) * w * 0.02, horizon, w / 2.0 + to_real(i) * w * 0.16, h, 1.0, faint(hex(5595336), 0.14))
+  }
+  canvas.line(0.0, horizon, w, horizon, 4.0, faint(l.ink, 0.18))
+}
+
+fn still_hole(w: real, h: real, l: Look) {
+  canvas.clear(l.void)
+  x = w / 2.0
+  y = h * 0.4
+  r = w * 0.15
+  hot = hex(16761963)
+  white = canvas.color(255, 255, 255)
+  canvas.circle(x, y, r * 4.5, canvas.radial(x, y, r * 4.5, [faint(l.ink, 0.35), faint(l.one, 0.08), faint(l.one, 0.0)]))
+  half_disk(x, y, r, true, l)
+  // The far side, bent up and over by gravity.
+  canvas.new_path()
+  canvas.arc_to(x, y, r * 1.45, 190.0, 160.0)
+  canvas.stroke(r * 0.14, canvas.linear(x - r * 1.5, y, x + r * 1.5, y, [faint(l.ink, 0.55), faint(hot, 0.55), faint(l.one, 0.55)]))
+  canvas.ring(x, y, r * 1.3, r * 0.16, faint(l.ink, 0.35))
+  canvas.ring(x, y, r * 1.07, max(1.0, r * 0.03), faint(hot, 0.9))
+  canvas.circle(x, y, r, canvas.color(0, 0, 0))
+  half_disk(x, y, r, false, l)
+  canvas.circle(x, y, 1.0, faint(white, 0.0))
+}
+
+// One half of the disk around the hole, so that it's behind it and in front of it.
+fn half_disk(x: real, y: real, r: real, back: truth, l: Look) {
+  hot = hex(16761963)
+  white = canvas.color(255, 255, 255)
+  for i in 0 to 3 {
+    much = [0.95, 0.75, 0.5, 0.3][i]
+    from = 0.0
+    if back {
+      set much = much * 0.8
+      set from = 180.0
+    }
+    colors = canvas.linear(x - r * 3.0, y, x + r * 3.0, y, [
+      faint(l.one, much),
+      faint(hot, much),
+      faint(white, much),
+      faint(hot, much),
+      faint(l.ink, much),
+    ])
+    ring_of(x, y, r * [1.7, 2.15, 2.6, 3.0][i], r * [0.42, 0.53, 0.64, 0.74][i], -10.0, from, 180.0)
+    canvas.stroke(r * [0.3, 0.24, 0.16, 0.08][i], colors)
+  }
+}
+
+fn hull(l: Look) -> whole {
+  return between(hex(723477), l.one, 0.05)
+}
+
+fn still_cockpit(w: real, h: real, l: Look) {
+  neon_planet(w * 0.74, h * 0.2, w * 0.1, between(hex(1773370), l.ink, 0.3), l.one, -18.0, 7)
+  y = h * 0.4
+  canvas.ring(w / 2.0, y, w * 0.4, 1.0, faint(l.one, 0.1))
+  for k in 0 to 3 {
+    a = to_real(k) * 90.0
+    canvas.line(w / 2.0 + cos(a) * w * 0.37, y + sin(a) * w * 0.37, w / 2.0 + cos(a) * w * 0.43, y + sin(a) * w * 0.43, 1.5, faint(l.one, 0.25))
+  }
+  // Light on the glass.
+  canvas.line(w * 0.25, h * 0.08, w * 0.55, h * 0.6, w * 0.05, faint(canvas.color(255, 255, 255), 0.04))
+  inside = hull(l)
+  rim = faint(l.one, 0.35)
+  canvas.new_path()
+  canvas.move_to(0.0, 0.0)
+  canvas.line_to(w, 0.0)
+  canvas.line_to(w, h * 0.07)
+  canvas.bend_to(w * 0.7, h * 0.04, w * 0.3, h * 0.04, 0.0, h * 0.07)
+  canvas.close_path()
+  canvas.fill(inside)
+  canvas.stroke(1.5, rim)
+  for side in 0 to 1 {
+    canvas.new_path()
+    canvas.move_to(mirrored(0.0, side) * w, h * 0.05)
+    canvas.line_to(mirrored(0.09, side) * w, h * 0.05)
+    canvas.line_to(mirrored(0.2, side) * w, h * 0.72)
+    canvas.line_to(mirrored(0.0, side) * w, h * 0.72)
+    canvas.close_path()
+    canvas.fill(inside)
+    canvas.stroke(1.5, rim)
+  }
+  canvas.new_path()
+  canvas.move_to(0.0, h * 0.7)
+  canvas.bend_to(w * 0.3, h * 0.63, w * 0.7, h * 0.63, w, h * 0.7)
+  canvas.line_to(w, h)
+  canvas.line_to(0.0, h)
+  canvas.close_path()
+  canvas.fill(inside)
+  canvas.stroke(1.5, rim)
+  for i in 0 to 8 {
+    f = to_real(i) / 8.0
+    for side in 0 to 1 {
+      canvas.circle(mirrored(0.085 + 0.11 * f, side) * w, h * (0.08 + 0.6 * f), 1.5, hex(3814998))
+    }
+  }
+  for i in 0 to length(panels_are()) - 1 {
+    draw_buttons(panels_are()[i], i, w, h, 0.0, false, 0.0, l)
+  }
+}
+
+fn mirrored(x: real, side: whole) -> real {
+  if side == 1 {
+    return 1.0 - x
+  }
+  return x
+}
+
+// The panels full of buttons: left, top, width and height, as parts of the screen.
+fn panels_are() -> list of list of real {
+  return [
+    [0.012, 0.36, 0.12, 0.24],
+    [0.868, 0.36, 0.12, 0.24],
+    [0.33, 0.88, 0.34, 0.09],
+    [0.04, 0.89, 0.26, 0.08],
+    [0.7, 0.89, 0.26, 0.08],
+  ]
+}
+
+// Either what stands still on a panel, or the lamps and meters on it.
+fn draw_buttons(p: list of real, seed: whole, w: real, h: real, top_: real, moving: truth, time: real, l: Look) {
+  left = p[0] * w
+  top = top_ + p[1] * h
+  if not moving {
+    canvas.box(left, top, p[2] * w, p[3] * h, hex(1512491))
+    canvas.new_path()
+    canvas.move_to(left, top)
+    canvas.line_to(left + p[2] * w, top)
+    canvas.line_to(left + p[2] * w, top + p[3] * h)
+    canvas.line_to(left, top + p[3] * h)
+    canvas.close_path()
+    canvas.stroke(1.0, faint(l.one, 0.25))
+  }
+  cell = max(3.0, min(w, h) / 45.0)
+  dark = hex(328714)
+  row = 0
+  while (to_real(row) + 1.2) * cell < p[3] * h {
+    y = top + (to_real(row) + 0.7) * cell
+    place = 0
+    while (to_real(place) + 1.1) * cell < p[2] * w {
+      x = left + (to_real(place) + 0.6) * cell
+      n = (seed * 97 + row) * 131 + place
+      what = floor(chance(n) * 5.0)
+      color = [l.one, l.ink, hex(16756768), hex(3800986)][min(3, floor(chance(n + 50021) * 4.0))]
+      pace = 0.4 + chance(n + 60013) * 3.0
+      phase = chance(n + 70001) * 10.0
+      if moving and what == 0 {
+        if wave(time * pace + phase) > 0.0 {
+          canvas.circle(x, y, cell * 0.17, faint(color, 0.95))
+        }
+      } else if moving and what == 3 {
+        level = 0.5 + 0.5 * wave(time * pace + phase)
+        canvas.box(x - cell * 0.1, y + cell * 0.35 - cell * 0.7 * level, cell * 0.2, cell * 0.7 * level, faint(color, 0.8))
+      } else if not moving and what == 0 {
+        canvas.circle(x, y, cell * 0.17, faint(color, 0.15))
+      } else if not moving and what == 1 {
+        canvas.box(x - cell * 0.32, y - cell * 0.22, cell * 0.64, cell * 0.44, hex(2762053))
+      } else if not moving and what == 2 {
+        canvas.box(x - cell * 0.15, y - cell * 0.3, cell * 0.3, cell * 0.6, dark)
+        up = cell * 0.32
+        if chance(n + 80021) < 0.5 {
+          set up = -up
+        }
+        canvas.line(x, y, x + cell * 0.12, y + up, 1.5, hex(12106968))
+      } else if not moving and what == 3 {
+        canvas.box(x - cell * 0.1, y - cell * 0.35, cell * 0.2, cell * 0.7, dark)
+      }
+      set place = place + 1
+    }
+    set row = row + 1
+  }
+}
+
+// ---- photos ----
+
+fn show_photo(s: Scene, picture: whole, top: real, w: real, h: real, m: Middle, time: real) {
+  iw = to_real(canvas.picture_width(picture))
+  ih = to_real(canvas.picture_height(picture))
+  if iw < 1.0 or ih < 1.0 {
+    return
+  }
+  size = 1.0
+  if s.life == "zoom" {
+    set size = 1.06 + 0.05 * wave(time * 0.5)
+  }
+  left = 0.0
+  y = 0.0
+  scale = max(w / iw, h / ih) * size
+  if s.fit == 0 {
+    more_x = iw * scale - w
+    more_y = ih * scale - h
+    if s.drift > 0.0 and more_x > 1.0 {
+      set left = -more_x * (0.5 + 0.5 * wave(time * 0.03) * s.drift)
+    } else {
+      set left = -more_x / 2.0
+    }
+    set y = max(-more_y, min(0.0, m.y - ih * scale / 2.0))
+  } else if s.fit == 1 {
+    set scale = w / iw * size
+    set left = (w - iw * scale) / 2.0
+    set y = m.y - ih * scale / 2.0
+  } else {
+    // The dark moon is exactly behind the disc.
+    set scale = m.r * 1.02 / 143.0
+    set left = m.x - 457.0 * scale
+    set y = m.y - 558.0 * scale
+  }
+  dw = iw * scale
+  dh = ih * scale
+  canvas.picture(picture, left, top + y, dw, dh)
+  if s.fit > 0 {
+    // No hard edges.
+    band = min(dw, dh) * 0.14
+    none = faint(s.behind, 0.0)
+    a = top + y
+    canvas.box(0.0, a - 1.0, w, band, canvas.linear(0.0, a, 0.0, a + band, [s.behind, none]))
+    canvas.box(0.0, a + dh - band, w, band + 1.0, canvas.linear(0.0, a + dh - band, 0.0, a + dh, [none, s.behind]))
+    if dw < w + 2.0 {
+      canvas.box(left - 1.0, top, band, h, canvas.linear(left, 0.0, left + band, 0.0, [s.behind, none]))
+      canvas.box(left + dw - band, top, band + 1.0, h, canvas.linear(left + dw - band, 0.0, left + dw, 0.0, [none, s.behind]))
+    }
+  }
+}
+
+// A photo that wanders is made as large as it will be only once, which makes it much quicker
+// to draw. Gives a layer, or 0 if there's no room for it.
+fn wide_photo(s: Scene, picture: whole, w: real, h: real, m: Middle, l: Look) -> whole {
+  iw = to_real(canvas.picture_width(picture))
+  ih = to_real(canvas.picture_height(picture))
+  if iw < 1.0 or ih < 1.0 {
+    return 0
+  }
+  scale = max(w / iw, h / ih)
+  long = min(iw * scale, w * 2.0)
+  layer = canvas.layer(long, h)
+  if layer == 0 {
+    return 0
+  }
+  canvas.draw_on(layer)
+  canvas.clear(s.behind)
+  y = max(h - ih * scale, min(0.0, m.y - ih * scale / 2.0))
+  canvas.picture(picture, (long - iw * scale) / 2.0, y, iw * scale, ih * scale)
+  shades(0.0, long, h, l)
+  canvas.draw_on(0)
+  return layer
+}
+
+// So that letters can be read on a bright picture.
+fn shades(top: real, w: real, h: real, l: Look) {
+  none = faint(l.void, 0.0)
+  canvas.box(0.0, top, w, h * 0.14, canvas.linear(0.0, top, 0.0, top + h * 0.14, [faint(l.void, 0.55), none]))
+  canvas.box(0.0, top + h * 0.55, w, h * 0.45, canvas.linear(0.0, top + h * 0.55, 0.0, top + h, [none, faint(l.void, 0.72)]))
+}
+
+fn photo_life(s: Scene, stars: list of Star, top: real, w: real, h: real, m: Middle, time: real) {
+  white = canvas.color(255, 255, 255)
+  black = canvas.color(0, 0, 0)
+  if s.life == "space" {
+    // A few stars glint now and then.
+    for i in 0 to 27 {
+      star = stars[i]
+      g = 0.5 + 0.5 * wave(time * (0.8 + star.z * 1.6) + star.x * 50.0)
+      set g = g * g * g
+      if g < 0.05 {
+        skip
+      }
+      x = star.x * w
+      y = top + star.y * h
+      r = 1.0 + star.z * 1.5
+      canvas.glow(x, y, r * 5.0, faint(white, 0.5 * g))
+      canvas.line(x - r * 4.0 * g, y, x + r * 4.0 * g, y, 0.5, faint(white, 0.6 * g))
+      canvas.line(x, y - r * 4.0 * g, x, y + r * 4.0 * g, 0.5, faint(white, 0.6 * g))
+    }
+    shooting(top, w, h, time * 0.8, white)
+  } else if s.life == "rain" or s.life == "neon" {
+    drops = 80
+    if s.life == "neon" {
+      set drops = 40
+      // Signs that stutter.
+      if wave(time * 7.3) * wave(time * 2.1 + 1.0) > 0.82 {
+        canvas.box(0.0, top, w, h, faint(black, 0.1))
+      }
+    }
+    for i in 0 to drops - 1 {
+      x = chance(i * 3 + 77) * w
+      y = top + rest_of(chance(i * 3 + 78) + time * (0.5 + chance(i * 3 + 79) * 0.4)) * h
+      canvas.line(x, y, x - 3.0, y + 16.0, 0.6, faint(white, 0.16))
+    }
+  } else if s.life == "grain" {
+    if wave(time * 5.1) * wave(time * 1.3) > 0.9 {
+      canvas.box(0.0, top, w, h, faint(black, 0.08))
+    }
+    seed = floor(time * 24.0) * 1301
+    for i in 0 to 299 {
+      color = white
+      n = seed + i * 5
+      if chance(n) < 0.5 {
+        set color = black
+      }
+      canvas.box(chance(n + 1) * w, top + chance(n + 2) * h, 1.5, 1.5, faint(color, 0.06 + chance(n + 3) * 0.06))
+    }
+  } else if s.life == "zoom" {
+    canvas.glow(m.x, top + m.y, w * 0.6, faint(white, 0.12 * (0.5 + 0.5 * wave(time * 0.5))))
+  } else if s.life == "corona" {
+    p = 0.5 + 0.5 * wave(time * 0.9)
+    canvas.glow(m.x, top + m.y, m.r * (1.5 + 0.15 * p), faint(hex(12578815), 0.1 + 0.12 * p))
+  } else if s.life == "glare" {
+    x = rest_of(time * 0.04) * w * 2.0 - w * 0.5
+    canvas.line(x, top, x + w * 0.6, top + h, w * 0.12, faint(white, 0.05))
+  }
+}
+
+// ---- the parts that move ----
+
+fn scene_moves(s: Scene, picture: whole, stars: list of Star, top: real, w: real, h: real, m: Middle, time: real, l: Look) {
+  if s.id == "synthwave" {
+    draw_stars(stars, top, w, h, floor_at(h), sun_size(w, h), time, l)
+    moving_sunset(top, w, h, floor_at(h), time, l)
+    return
+  }
+  canvas.only(0.0, top, w, h)
+  if s.photo != "" {
+    if picture != 0 {
+      if s.drift > 0.0 {
+        // This one is a layer from wide_photo, already in its size.
+        long = h * to_real(canvas.picture_width(picture)) / to_real(max(1, canvas.picture_height(picture)))
+        canvas.picture(picture, -(long - w) * (0.5 + 0.5 * wave(time * 0.03) * s.drift), top, long, h)
+      } else if s.life == "zoom" {
+        show_photo(s, picture, top, w, h, m, time)
+        shades(top, w, h, l)
+      }
+      photo_life(s, stars, top, w, h, m, time)
+    }
+  } else if s.id == "moonwave" {
+    moving_moon(stars, top, w, h, time, l)
+  } else if s.id == "gas" {
+    moving_gas(stars, top, w, h, time, l)
+  } else if s.id == "warp" {
+    moving_warp(stars, top, w, h, time, l)
+  } else if s.id == "aurora" {
+    moving_aurora(stars, top, w, h, time, l)
+  } else if s.id == "black_hole" {
+    moving_hole(stars, top, w, h, time, l)
+  } else if s.id == "pulsar" {
+    moving_pulsar(stars, top, w, h, time, l)
+  } else if s.id == "cockpit" {
+    moving_cockpit(stars, top, w, h, time, l)
+  }
+  canvas.everywhere()
+}
+
+// Stars that only twinkle and drift, down to some height, and not in front of a circle.
+fn few_stars(stars: list of Star, count: whole, top: real, w: real, h: real, down_to: real, x: real, y: real, r: real, time: real, l: Look) {
+  for i in 0 to count - 1 {
+    s = stars[i]
+    sy = rest_of(s.y + time * 0.012 * (0.25 + s.z)) * h
+    sx = s.x * w
+    if sy > down_to or (sx - x) * (sx - x) + (sy - y) * (sy - y) < r * r {
+      skip
+    }
+    twinkle = 0.6 + 0.4 * wave(time * (1.2 + s.z * 2.5) + s.x * 40.0)
+    color = canvas.color(255, 255, 255)
+    if s.tint == 0 {
+      set color = l.one
+    } else if s.tint == 1 {
+      set color = l.ink
+    }
+    size = 0.5 + s.z * 1.6
+    if s.z > 0.9 {
+      canvas.glow(sx, top + sy, size * 6.0, faint(color, 0.45 * twinkle))
+    }
+    canvas.circle(sx, top + sy, size, faint(color, (0.2 + 0.7 * s.z) * twinkle))
+  }
+}
+
+fn moving_moon(stars: list of Star, top: real, w: real, h: real, time: real, l: Look) {
+  horizon = h * 0.7
+  few_stars(stars, 160, top, w, h, h * 0.42, w * 0.68, h * 0.19, w * 0.175, time * 0.15, l)
+  pale = hex(14542591)
+  for i in 0 to 3 {
+    k = to_real(i)
+    x = (rest_of((time * 0.008 * (1.0 + k * 0.35) + k * 0.31) / 1.6) * 1.6 - 0.3) * w
+    y = top + h * (0.13 + k * 0.045)
+    cw = w * (0.45 + k * 0.08)
+    ch = h * 0.022
+    oval(x, y, cw, ch, faint(hex(790058), 0.78))
+    oval(x, y - ch * 0.275, cw, ch * 0.45, faint(pale, 0.07))
+  }
+  for i in 0 to 2 {
+    // Red lamps on the towers.
+    canvas.circle(w * (0.2 + 0.31 * to_real(i)), top + horizon - h * 0.16, 2.0, faint(hex(16728160), 0.3 + 0.3 * (1.0 + wave(time * 2.0 + to_real(i) * 2.1))))
+  }
+  deep = h - horizon
+  phase = rest_of(time * 0.25)
+  for k in 0 to 11 {
+    p = (to_real(k) + phase) / 12.0
+    canvas.box(0.0, top + horizon + deep * p * p, w, 1.0 + p, faint(hex(5595336), 0.03 + 0.22 * p))
+  }
+  for k in 0 to 19 {
+    f = to_real(k) / 20.0
+    half = w * 0.0125 * (1.0 + to_real(k) * 0.18) * (0.6 + 0.4 * wave(time * 2.2 + to_real(k) * 1.3))
+    canvas.box(w * 0.68 - half, top + horizon + deep * f * f + 1.0, half * 2.0, 1.5 + f * 3.0, faint(pale, 0.28 * (1.0 - f)))
+  }
+}
+
+fn moving_gas(stars: list of Star, top: real, w: real, h: real, time: real, l: Look) {
+  for i in 0 to 6 {
+    color = [l.one, l.ink, hex(8084479), hex(16727717), l.one, l.ink, hex(8084479)][i]
+    turn = 1.0
+    if i mod 2 == 1 {
+      set turn = -1.0
+    }
+    a = time * 0.03 * turn + to_real(i) * 0.9
+    x = w * (0.5 + 0.32 * wave(a + 1.5708))
+    y = top + h * (0.42 + 0.26 * wave(a * 1.3))
+    canvas.glow(x, y, w * (0.5 + 0.12 * wave(time * 0.07 + to_real(i))), faint(color, 0.3))
+  }
+  none = faint(l.void, 0.0)
+  canvas.box(0.0, top + h * 0.38, w, h * 0.2, canvas.linear(0.0, top + h * 0.38, 0.0, top + h * 0.58, [none, faint(l.void, 0.55), none]))
+  few_stars(stars, 190, top, w, h, h, 0.0, 0.0, 0.0, time * 0.4, l)
+  shooting(top, w, h, time, l.ink)
+}
+
+fn moving_warp(stars: list of Star, top: real, w: real, h: real, time: real, l: Look) {
+  x = w / 2.0
+  y = top + h * 0.4
+  far = max(w, h) * 0.8
+  white = canvas.color(255, 255, 255)
+  for i in 0 to length(stars) - 1 {
+    s = stars[i]
+    p = rest_of(s.y + time * (0.12 + s.z * 0.25))
+    d = p * p * far
+    behind = max(0.0, d - (8.0 + 70.0 * p * p) * (0.5 + s.z) * 0.5)
+    color = [l.ink, l.one, white][i mod 3]
+    dx = cos(s.x * 360.0)
+    dy = sin(s.x * 360.0)
+    canvas.line(x + dx * behind, y + dy * behind, x + dx * d, y + dy * d, 0.6 + 2.0 * p, faint(color, 0.15 + 0.85 * p))
+  }
+  for k in 0 to 4 {
+    p = rest_of(to_real(k) / 5.0 + time * 0.2)
+    canvas.ring(x, y, p * p * far, 1.5, faint(l.one, 0.18 * p))
+  }
+}
+
+fn moving_aurora(stars: list of Star, top: real, w: real, h: real, time: real, l: Look) {
+  few_stars(stars, 140, top, w, h, h * 0.7, 0.0, 0.0, 0.0, time * 0.2, l)
+  steps = 60
+  step = to_real(floor(w / to_real(steps)) + 1)
+  for c in 0 to 2 {
+    color = [l.one, hex(3800986), l.ink][c]
+    k = to_real(c)
+    for j in 0 to steps - 1 {
+      n = to_real(j) / to_real(steps)
+      up = h * (0.28 + k * 0.09) + wave(n * 6.0 + time * 0.5 + k * 1.7) * h * 0.05 + wave(n * 13.0 - time * 0.8) * h * 0.015
+      shimmer = 0.28 * (0.5 + 0.5 * wave(time * 1.5 + to_real(j) * 0.56 + k))
+      // It gets brighter down to the middle, and then fades.
+      part_ = h * 0.0125
+      for i in 0 to 23 {
+        f = to_real(i)
+        much = shimmer * (f + 0.5) / 10.0
+        if i >= 10 {
+          set much = shimmer + (0.02 - shimmer) * (f - 9.5) / 14.0
+        }
+        canvas.box(to_real(j) * step, top + up - h * 0.12 + f * part_, step, part_, faint(color, max(0.0, much)))
+      }
+    }
+  }
+}
+
+fn moving_hole(stars: list of Star, top: real, w: real, h: real, time: real, l: Look) {
+  x = w / 2.0
+  y = h * 0.4
+  r = w * 0.15
+  white = canvas.color(255, 255, 255)
+  for s in stars {
+    d = r * 1.6 + s.y * max(w, h) * 0.7
+    a = s.x * 360.0 + time * 0.15 * r * 3.0 / d * 57.3
+    px = cos(a) * d
+    py = sin(a) * d
+    // Not in front of the disk, which leans by 10 degrees.
+    u = px * 0.985 - py * 0.174
+    v = px * 0.174 + py * 0.985
+    if u * u / (9.6 * r * r) + v * v / (0.7 * r * r) < 1.0 {
+      skip
+    }
+    canvas.circle(x + px, top + y + py, 0.5 + s.z * 1.3, faint(white, (0.15 + 0.6 * s.z) * (0.6 + 0.4 * wave(time * 2.0 + s.x * 30.0))))
+  }
+  for i in 0 to 6 {
+    a = time * 40.0 + to_real(i) * 51.43
+    if sin(a) > 0.0 {
+      k = r * (1.75 + to_real(i mod 3) * 0.45)
+      u = cos(a) * k
+      v = sin(a) * k * 0.247
+      canvas.circle(x + u * 0.985 + v * 0.174, top + y - u * 0.174 + v * 0.985, 2.0, faint(white, 0.85))
+    }
+  }
+}
+
+fn moving_pulsar(stars: list of Star, top: real, w: real, h: real, time: real, l: Look) {
+  few_stars(stars, 190, top, w, h, h, 0.0, 0.0, 0.0, time * 0.25, l)
+  x = w / 2.0
+  y = top + h * 0.4
+  far = max(w, h)
+  white = canvas.color(255, 255, 255)
+  turn = time * 0.9
+  for k in 0 to 3 {
+    p = rest_of(turn / 3.14159 + to_real(k) / 4.0)
+    canvas.ring(x, y, w * 0.05 + p * w * 0.7, 2.5 * (1.0 - p) + 0.5, faint(l.ink, 0.25 * (1.0 - p)))
+  }
+  lean_ = turn * 57.3 * 0.15
+  for i in 1 to 3 {
+    k = to_real(i)
+    for side in 0 to 1 {
+      away = w * 0.06 * k
+      if side == 1 {
+        set away = -away
+      }
+      ring_of(x + cos(lean_) * away, y + sin(lean_) * away, w * 0.06 * k, w * 0.16 * k, lean_, 0.0, 360.0)
+      canvas.stroke(1.0, faint(l.one, 0.22 / k))
+    }
+  }
+  for side in 0 to 1 {
+    a = turn * 57.29578 + to_real(side) * 180.0
+    color = l.one
+    if side == 1 {
+      set color = l.ink
+    }
+    beam(x, y, a, 6.3, far, canvas.radial(x, y, far * 0.75, [faint(white, 0.55), faint(color, 0.3), faint(color, 0.0)]))
+    beam(x, y, a, 1.9, far, canvas.radial(x, y, far * 0.5, [faint(white, 0.7), faint(white, 0.0)]))
+  }
+  c = wave(turn * 2.0 + 1.5708)
+  canvas.glow(x, y, w * 0.14, faint(l.one, 0.5 + 0.4 * c * c))
+  canvas.glow(x, y, w * 0.06, faint(white, 0.8))
+  canvas.circle(x, y, w * 0.018, white)
+}
+
+fn beam(x: real, y: real, a: real, half: real, far: real, color: whole) {
+  canvas.triangle(x, y, x + cos(a - half) * far, y + sin(a - half) * far, x + cos(a + half) * far, y + sin(a + half) * far, color)
+}
+
+fn moving_cockpit(stars: list of Star, top: real, w: real, h: real, time: real, l: Look) {
+  y = h * 0.4
+  white = canvas.color(255, 255, 255)
+  for s in stars {
+    p = rest_of(s.y + time * 0.03 * (0.3 + s.z))
+    d = p * p * max(w, h) * 0.75
+    px = w / 2.0 + cos(s.x * 360.0) * d
+    py = y + sin(s.x * 360.0) * d
+    // Only what can be seen through the glass.
+    edge_ = w * (0.09 + 0.11 * (py / h - 0.05) / 0.67) + 3.0
+    if py < h * 0.07 or py > h * 0.64 or px < edge_ or px > w - edge_ {
+      skip
+    }
+    canvas.circle(px, top + py, 0.5 + 1.6 * p * s.z, faint(white, 0.15 + 0.8 * p))
+  }
+  for i in 0 to 4 {
+    draw_buttons(panels_are()[i], i, w, h, top, true, time, l)
+  }
+  small_screen(w * 0.015, top + h * 0.24, w * 0.1, h * 0.06, 3, time, l)
+  small_screen(w * 0.06, top + h * 0.76, w * 0.25, h * 0.1, 0, time, l)
+  small_screen(w * 0.69, top + h * 0.76, w * 0.25, h * 0.1, 1, time, l)
+  small_screen(w * 0.38, top + h * 0.71, w * 0.24, h * 0.06, 2, time, l)
+  blink = 0.5 + 0.5 * wave(time * 3.0)
+  canvas.glow(w / 2.0, top + h * 0.03, 18.0, faint(hex(16728160), 0.6 * blink))
+  canvas.circle(w / 2.0, top + h * 0.03, 3.0, faint(hex(16728160), 0.4 + 0.6 * blink))
+  cable(w * 0.04, top + h * 0.06, w * 0.32, top + h * 0.05, h * (0.05 + 0.005 * wave(time * 0.8)), hex(3024968), 3.0)
+  cable(w * 0.1, top + h * 0.06, w * 0.26, top + h * 0.05, h * (0.08 + 0.006 * wave(time * 0.7 + 1.0)), hex(3808814), 2.0)
+  cable(w * 0.6, top + h * 0.05, w * 0.95, top + h * 0.06, h * (0.065 + 0.006 * wave(time * 0.9)), hex(1979200), 4.0)
+  hanging(w * 0.67, top + h * 0.05, h * 0.07, time * 1.1, hex(3808814), hex(3800986))
+  a = wave(time * 0.9 + 2.0) * 12.6
+  px = w * 0.86 + sin(a) * h * 0.13
+  py = top + h * 0.06 + cos(a) * h * 0.13 + 10.0
+  hanging(w * 0.86, top + h * 0.06, h * 0.13, time * 0.9 + 2.0, hex(3024968), hex(16756768))
+  if wave(time * 2.3 + 5.0) > 0.9 {
+    // Sparks from the loose end.
+    seed = floor(time * 20.0) * 31
+    for i in 0 to 6 {
+      b = chance(seed + i * 2) * 360.0
+      far = 4.0 + chance(seed + i * 2 + 1) * 12.0
+      canvas.line(px, py, px + cos(b) * far, py + sin(b) * far, 1.2, hex(16773544))
+    }
+    canvas.circle(px, py, 3.0, faint(white, 0.8))
+  }
+  // A loose screen on two wires.
+  swing = wave(time * 0.7) * 8.0
+  sx = w * 0.2 - sin(swing) * h * 0.1
+  sy = top + h * 0.05 + cos(swing) * h * 0.1
+  canvas.line(w * 0.2, top + h * 0.05, sx - w * 0.05, sy - h * 0.03, 2.0, hex(3024968))
+  canvas.line(w * 0.2, top + h * 0.05, sx + w * 0.05, sy - h * 0.03, 2.0, hex(3024968))
+  small_screen(sx - w * 0.075, sy - h * 0.03, w * 0.15, h * 0.06, 2, time, l)
+}
+
+fn cable(x1: real, y1: real, x2: real, y2: real, sag: real, color: whole, thick: real) {
+  low_ = max(y1, y2) + sag
+  canvas.new_path()
+  canvas.move_to(x1, y1)
+  canvas.bend_to(x1 + (x2 - x1) * 0.25, low_, x1 + (x2 - x1) * 0.75, low_, x2, y2)
+  canvas.stroke(thick * 1.6, faint(canvas.color(0, 0, 0), 0.5))
+  canvas.stroke(thick, color)
+}
+
+fn hanging(x: real, y: real, long_: real, phase: real, color: whole, tip: whole) {
+  a = wave(phase) * 12.6
+  ex = x + sin(a) * long_
+  ey = y + cos(a) * long_
+  canvas.new_path()
+  canvas.move_to(x, y)
+  canvas.bend_to(x, y + long_ * 0.4, ex - sin(a) * long_ * 0.25, ey - long_ * 0.3, ex, ey)
+  canvas.stroke(2.5, color)
+  canvas.box(ex - 3.0, ey, 6.0, 9.0, hex(2827840))
+  canvas.circle(ex, ey + 10.0, 1.8, tip)
+}
+
+// A small old screen: 0 radar, 1 a wave, 2 meters, 3 rows of words.
+fn small_screen(x: real, y: real, w: real, h: real, kind: whole, time: real, l: Look) {
+  canvas.box(x, y, w, h, hex(197898))
+  cx = x + w / 2.0
+  cy = y + h / 2.0
+  mint = hex(3800986)
+  if kind == 0 {
+    r = min(w, h) * 0.45
+    for i in 1 to 3 {
+      canvas.ring(cx, cy, r * to_real(i) / 3.0, 0.6, faint(mint, 0.25))
+    }
+    a = time * 1.6
+    canvas.line(cx, cy, cx + wave(a + 1.5708) * r, cy + wave(a) * r, 1.5, faint(mint, 0.8))
+    for k in 0 to 3 {
+      b = to_real(k) * 1.9 + 0.4
+      old = rest_of((a - b) / 6.28318)
+      far = r * (0.35 + 0.15 * to_real(k))
+      canvas.circle(cx + wave(b + 1.5708) * far, cy + wave(b) * far, 2.0, faint(mint, 1.0 - old))
+    }
+  } else if kind == 1 {
+    canvas.new_path()
+    for i in 0 to 40 {
+      k = to_real(i)
+      py = cy + wave(k * 0.6 + time * 4.0) * h * 0.22 * (0.6 + 0.4 * wave(time + k * 0.2))
+      if i == 0 {
+        canvas.move_to(x, py)
+      } else {
+        canvas.line_to(x + w * k / 40.0, py)
+      }
+    }
+    canvas.stroke(1.5, faint(l.one, 0.9))
+  } else if kind == 2 {
+    bar = w / 12.8
+    for i in 0 to 7 {
+      k = to_real(i)
+      level = 0.6 + 0.4 * wave(time * (1.3 + k * 0.4) + k)
+      color = faint(l.ink, 0.85)
+      if i > 5 {
+        set color = faint(hex(16728160), 0.8)
+      }
+      canvas.box(x + bar * (0.4 + k * 1.6), y + h * (0.9 - 0.8 * level), bar, h * 0.8 * level, color)
+    }
+  } else {
+    row = floor(time * 2.4)
+    slide = rest_of(time * 2.4) * 5.0
+    k = 0
+    while to_real(k) * 5.0 < h - 6.0 {
+      py = y + 5.0 + to_real(k) * 5.0 - slide
+      if py > y + 1.0 {
+        canvas.line(x + w * 0.08, py, x + w * (0.15 + 0.7 * chance(row + k)), py, 1.5, faint(hex(16756768), 0.7))
+      }
+      set k = k + 1
+    }
+  }
+  line_ = y + 2.0
+  while line_ < y + h {
+    canvas.box(x, line_, w, 0.5, faint(canvas.color(0, 0, 0), 0.3))
+    set line_ = line_ + 3.0
+  }
+  canvas.new_path()
+  canvas.move_to(x, y)
+  canvas.line_to(x + w, y)
+  canvas.line_to(x + w, y + h)
+  canvas.line_to(x, y + h)
+  canvas.close_path()
+  canvas.stroke(1.0, faint(l.one, 0.45))
+}
+
+// ---- paper ----
+
+// Speed lines around the middle, and dots in two corners, like a page of a comic.
+fn ink_paper(w: real, h: real, l: Look) {
+  canvas.clear(l.void)
+  far = sqrt(w * w + h * h)
+  x = w / 2.0
+  y = h * 0.42
+  much = 1.0
+  dots = 0.55
+  if l.page == 2 {
+    set much = 0.7
+    set dots = 0.22
+  }
+  for i in 0 to 71 {
+    a = to_real(i) * 5.0 + to_real(i mod 3) * 0.745
+    from = far * (0.36 + to_real(i mod 5) * 0.025)
+    thick = 1.0
+    strong = 0.05
+    if i mod 4 == 0 {
+      set thick = 2.0
+      set strong = 0.1
+    }
+    canvas.line(x + cos(a) * from, y + sin(a) * from, x + cos(a) * far, y + sin(a) * far, thick, faint(l.line, strong * much))
+  }
+  step = 7.0
+  reach = min(w, h) * 0.55
+  rows = floor(reach / step) + 1
+  for corner in 0 to 1 {
+    for row in 0 to rows {
+      for place in 0 to rows {
+        dx = to_real(place) * step
+        if row mod 2 == 1 {
+          set dx = dx + step / 2.0
+        }
+        dy = to_real(row) * step
+        r = step * 0.32 * (1.0 - sqrt(dx * dx + dy * dy) / reach)
+        if r > 0.2 {
+          if corner == 0 {
+            canvas.circle(w - dx, dy, r, faint(l.line, dots))
+          } else {
+            canvas.circle(dx, h - dy, r, faint(l.line, dots))
+          }
+        }
+      }
+    }
+  }
+}

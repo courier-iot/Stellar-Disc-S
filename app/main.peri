@@ -4,6 +4,8 @@
 // main.peri    the player: what is played, what is shown, and what fingers do
 // look.peri    colors, letters, panels and planets
 // space.peri   the stars and the neon sun
+// scenes.peri  the backdrops of the player, and paper
+// config.peri  the settings, credits and tips
 // tunes.peri   the library, its groups and your taste
 // lyrics.peri  finding lyrics and reading them
 // uplink.peri  getting songs from links
@@ -12,6 +14,8 @@
 // icons.peri   Google's Material icons as curves
 use "look.peri"
 use "space.peri"
+use "scenes.peri"
+use "config.peri"
 use "tunes.peri"
 use "lyrics.peri"
 use "uplink.peri"
@@ -139,6 +143,29 @@ body Disc {
   // What is shown.
   settings = Settings { look = 0, page = "home", tab = 0, sort = "A–Z" }
   l = look("", 0, 0, 0)
+  visuals = Visuals {
+    theme = 0,
+    charcoal = false,
+    ink = 0,
+    black = false,
+    moving = true,
+    scene = "synthwave",
+    modern = true,
+  }
+  listening = Listening { fade = 0, bluetooth = false }
+  // Which page of the settings is open, and where to go back to from the FX rack.
+  config = ""
+  back_to = ""
+  // The backdrop, its picture, and how often you chose one of your own.
+  scene = drawn("synthwave", "Synthwave")
+  view_ = 0
+  view_for = ""
+  yours = 0
+  picking = false
+  // Small ones of all backdrops, on one layer, and how many are there already.
+  shelf = 0
+  shelf_for = ""
+  shelved = 0
   shown_page = "home"
   tab = 0
   order = "A–Z"
@@ -359,7 +386,18 @@ body Disc {
   on begin() {
     set settings = read Settings from files.read("settings.json") else settings
     set settings.look = max(0, min(length(all_looks()) - 1, settings.look))
-    set l = all_looks()[settings.look]
+    set visuals = read Visuals from files.read("visuals.json") else visuals
+    set listening = read Listening from files.read("listening.json") else listening
+    set l = dressed(settings.look, visuals)
+    if files.exists("scene_yours") {
+      set yours = 1
+    } else if visuals.scene == "yours" {
+      set visuals.scene = "synthwave"
+    }
+    set scene = all_scenes()[scene_at(visuals.scene)]
+    if not visuals.modern {
+      set settings.page = "library"
+    }
     if settings.page == "library" {
       set shown_page = "library"
     }
@@ -400,6 +438,10 @@ body Disc {
     if allowed {
       send self.load()
       send self.restore()
+    }
+    if listening.fade > 0 {
+      fx.fade(to_real(listening.fade))
+      clock.ring("fade", 0.5)
     }
     set closed_why = phone.last_end()
     if closed_why != "" and closed_why != (files.read("closed.txt") else "") {
@@ -1566,6 +1608,13 @@ body Disc {
   }
 
   on file_picked(path: text, name: text) {
+    if picking {
+      set picking = false
+      if path != "" {
+        send self.hang_up(path)
+      }
+      return
+    }
     if path == "" or lyrics_of == "" {
       return
     }
@@ -1639,6 +1688,7 @@ body Disc {
   // ---- touching Uplink ----
 
   on act_uplink(what: text, n: whole) {
+    send self.act_config(what, n)
     if what != "address" and typing == "address" {
       set typing = ""
       phone.keyboard(false)
@@ -2505,6 +2555,8 @@ body Disc {
       send self.land()
     } else if name == "look" {
       send self.look()
+    } else if name == "fade" {
+      send self.may_fade()
     } else if name == "rooms" and tool == "swap" and not away {
       // Someone may have begun to share since.
       if swapping == "" {
@@ -2536,6 +2588,161 @@ body Disc {
       set sleep_at = clock.now() + minutes * 60000
       clock.ring("sleep", to_real(minutes) * 60.0 - 15.0)
     }
+  }
+
+  // ---- the settings ----
+
+  on open_config(which: text) {
+    set config = which
+    set scrolls["settings"] = 0.0
+    // The small backdrops aren't kept for good.
+    if which != "VISUALS" and shelf != 0 {
+      canvas.forget(shelf)
+      set shelf = 0
+      set shelf_for = ""
+    }
+  }
+
+  // Put on the colors that were chosen.
+  on dress() {
+    set l = dressed(settings.look, visuals)
+    set scene = all_scenes()[scene_at(visuals.scene)]
+    // Planets have the theme's colors, so they're drawn again.
+    for k in keys(arts) {
+      canvas.forget(arts[k])
+    }
+    set arts = table of text to whole
+    set seen = table of text to whole
+    set small = [] of text
+    set large = [] of text
+    keep("visuals.json", to_json(visuals))
+  }
+
+  // One of your own pictures as the backdrop.
+  on hang_up(path: text) {
+    try_ = canvas.open(path) else 0
+    if try_ == 0 {
+      files.remove(path) else { }
+      set news = "I couldn't use that picture"
+      set news_left = 3.0
+      return
+    }
+    canvas.forget(try_)
+    files.move(path, "scene_yours") else {
+      return
+    }
+    set yours = yours + 1
+    set visuals.scene = "yours"
+    // Only the last small one has to be drawn again.
+    set shelved = min(shelved, length(all_scenes()) - 1)
+    send self.dress()
+    set news = "Your photo is now the backdrop"
+    set news_left = 3.0
+  }
+
+  on plugged(name: text, wireless: truth) {
+    // Those that were there before the app don't count.
+    if not listening.bluetooth or not wireless or time < 4.0 and not away {
+      return
+    }
+    if not music.playing() and at >= 0 and at < length(queue) and not on_radio {
+      set news = "Playing on {name}"
+      set news_left = 3.0
+      send self.toggle()
+    }
+  }
+
+  // The next song begins while this one ends.
+  on may_fade() {
+    if listening.fade == 0 {
+      return
+    }
+    clock.ring("fade", 0.5)
+    if on_radio or waiting or sleep_end or repeat == "one" or not music.playing() {
+      return
+    }
+    long = music.length()
+    left = long - music.position()
+    if long > to_real(listening.fade) * 3.0 and left < to_real(listening.fade) and left > 0.0 {
+      if at + 1 < length(queue) or repeat == "all" or rotating {
+        send self.finished()
+      }
+    }
+  }
+
+  on act_config(what: text, n: whole) {
+    if what == "config" {
+      send self.open_config([
+        "VISUALS",
+        "AUDIO",
+        "UPLINK",
+        "ARCHIVE",
+        "SYSTEM",
+        "TIPS",
+        "CREDITS",
+      ][n])
+      return
+    } else if what == "fold" {
+      f = "{config} {n}"
+      set folds[f] = not (folds[f] else true)
+      return
+    } else if what == "theme" {
+      set visuals.theme = n
+    } else if what == "ink" {
+      set visuals.ink = n
+    } else if what == "charcoal" {
+      set visuals.charcoal = not visuals.charcoal
+    } else if what == "black" {
+      set visuals.black = not visuals.black
+    } else if what == "moving" {
+      set visuals.moving = not visuals.moving
+    } else if what == "modern" {
+      set visuals.modern = not visuals.modern
+      if visuals.modern {
+        set shown_page = "home"
+      } else {
+        set shown_page = "library"
+      }
+      send self.save_settings()
+    } else if what == "scene" {
+      s = all_scenes()[n]
+      if s.id == "yours" and (yours == 0 or visuals.scene == "yours") {
+        set picking = true
+        phone.pick("scene_new", "image/*")
+        return
+      }
+      set visuals.scene = s.id
+    } else if what == "fade" {
+      set listening.fade = n * 2
+      fx.fade(to_real(listening.fade))
+      keep("listening.json", to_json(listening))
+      if n > 0 {
+        clock.ring("fade", 0.5)
+      }
+      return
+    } else if what == "bluetooth" {
+      set listening.bluetooth = not listening.bluetooth
+      keep("listening.json", to_json(listening))
+      return
+    } else if what == "rescan" {
+      set ids = [] of whole
+      send self.load()
+      set news = "Library scanned again"
+      set news_left = 2.0
+      return
+    } else if what == "visit" {
+      all = made_with()
+      for c in photos_by() {
+        add c to all
+      }
+      if n < length(all) {
+        phone.open(all[n].address)
+      }
+      return
+    } else {
+      return
+    }
+    send self.dress()
   }
 
   // ---- the FX rack ----
@@ -2629,6 +2836,10 @@ body Disc {
 
   on act_rack(what: text, n: whole) {
     if what == "fx" {
+      set back_to = ""
+      if tool == "settings" and not open {
+        set back_to = "settings"
+      }
       send self.open_tool("fx")
       if length(tones) == 0 {
         set tones = fx.bands()
@@ -2780,7 +2991,7 @@ body Disc {
       set art = arts["l{s.art}"] else arts["s{s.art}"] else 0
     }
     playing = music.playing()
-    now = "{face_w} {face_h} {title} {artist} {heart} {playing} {art} {settings.look} {length(songs) > 0}"
+    now = "{face_w} {face_h} {title} {artist} {heart} {playing} {art} {l.name} {length(songs) > 0}"
     if now == face_is {
       return
     }
@@ -2804,7 +3015,7 @@ body Disc {
       }
     }
     canvas.draw_on(face)
-    draw_face(f, face_w, face_h, title, artist, heart, length(parts) > 0, playing, art, l)
+    draw_face(f, face_w, face_h, title, artist, heart, length(parts) > 0, playing, art, on_glass(l))
     canvas.draw_on(0)
     widget.buttons(parts)
     widget.show(face, f.columns, f.rows)
@@ -3149,11 +3360,18 @@ body Disc {
     } else if what == "queue" {
       set sheet = "queue"
       send self.show_current()
-    } else if what == "sleep" or what == "speed" or what == "settings" {
+    } else if what == "settings" {
+      set config = ""
+      set signed_in = vault.kept("youtube") != ""
+      send self.open_tool("settings")
+    } else if what == "sleep" or what == "speed" {
       set scrolls["sheet"] = 0.0
       set sheet = what
     } else if what == "library" or what == "home" {
       set shown_page = what
+      if not visuals.modern {
+        set shown_page = "library"
+      }
       set in_group = false
       set searching = false
       phone.keyboard(false)
@@ -3240,15 +3458,7 @@ body Disc {
       send self.save_rack()
     } else if what == "look" {
       set settings.look = n
-      set l = all_looks()[n]
-      // Planets have the theme's colors, so they're drawn again.
-      for k in keys(arts) {
-        canvas.forget(arts[k])
-      }
-      set arts = table of text to whole
-      set seen = table of text to whole
-      set small = [] of text
-      set large = [] of text
+      send self.dress()
       send self.save_settings()
     } else if what == "menu heart" {
       send self.love(sheet_song)
@@ -3479,6 +3689,11 @@ body Disc {
       phone.keyboard(false)
     } else if tool == "swap" {
       send self.leave_swap()
+    } else if tool == "settings" and config != "" {
+      send self.open_config("")
+    } else if tool == "fx" and back_to != "" {
+      set tool = back_to
+      set back_to = ""
     } else if tool != "" {
       set tool = ""
     } else if searching {
@@ -3492,7 +3707,7 @@ body Disc {
     } else if shown_page == "library" and query != "" {
       set query = ""
       send self.sift()
-    } else if shown_page == "library" {
+    } else if shown_page == "library" and visuals.modern {
       send self.act("home", 0)
     } else if music.playing() {
       phone.hide()
@@ -3609,7 +3824,9 @@ body Disc {
         set pace = 1.6
       }
     }
-    set space = space + seconds * pace
+    if visuals.moving {
+      set space = space + seconds * pace
+    }
     if playing {
       set turn = turn + seconds * 40.0
       if turn >= 3600.0 {
@@ -3701,34 +3918,64 @@ body Disc {
     set wishes = [] of Wish
     // The layers behind everything.
     // A keyboard only covers part of them, so they're made again just for more room.
-    need = "{w} {settings.look}"
+    need = "{w} {l.name}"
     if need != sky_for or h > sky_high {
       if sky != 0 {
         canvas.forget(sky)
       }
       set sky = canvas.layer(w, h)
       canvas.draw_on(sky)
-      clouds(w, h, l)
+      if l.page > 0 {
+        ink_paper(w, h, l)
+      } else {
+        clouds(w, h, l)
+      }
       canvas.draw_on(0)
       set sky_for = need
       set sky_high = h
     }
     // The one of the player is made early, so that opening it doesn't take longer.
-    set need = "{w} {h} {settings.look}"
+    set need = "{w} {h} {l.name} {scene.id} {yours}"
     if need != dusk_for and (rise > 0.0 or frames > 40 and not searching and not down) {
       if dusk != 0 {
         canvas.forget(dusk)
       }
+      // The picture first, if there's one.
+      which = "{scene.photo} {yours} {w} {h} {l.void}"
+      if l.page > 0 or scene.photo == "" {
+        set which = ""
+      }
+      if which != view_for {
+        if view_ != 0 {
+          canvas.forget(view_)
+        }
+        set view_ = 0
+        if which != "" and scene.id == "yours" {
+          set view_ = canvas.open("scene_yours") else 0
+        } else if which != "" {
+          set view_ = canvas.load(scene.photo) else 0
+        }
+        if view_ != 0 and scene.drift > 0.0 {
+          raw_ = view_
+          set view_ = wide_photo(scene, raw_, w, h, disc_place(w, h), l)
+          canvas.forget(raw_)
+        }
+        set view_for = which
+      }
       set dusk = canvas.layer(w, h)
       canvas.draw_on(dusk)
       canvas.picture(sky, 0.0, 0.0, w, sky_high)
-      sunset(w, h, floor_at(h), l)
+      if l.page == 0 {
+        scene_still(scene, view_, w, h, disc_place(w, h), l)
+      }
       canvas.draw_on(0)
       set dusk_for = need
     }
     if rise < 1.0 or pull > 0.5 {
       canvas.picture(sky, 0.0, 0.0, w, sky_high)
-      draw_stars(stars, 0.0, w, h, h, 0.0, space, l)
+      if l.page == 0 {
+        draw_stars(stars, 0.0, w, h, h, 0.0, space, l)
+      }
       if not allowed {
         send self.draw_ask(w, h)
       } else if tool == "uplink" {
@@ -3739,6 +3986,8 @@ body Disc {
         send self.draw_swap(w, h)
       } else if tool == "fx" {
         send self.draw_rack(w, h)
+      } else if tool == "settings" {
+        send self.draw_config(w, h)
       } else if in_group {
         send self.draw_group(w, h)
       } else if shown_page == "library" {
@@ -3786,11 +4035,11 @@ body Disc {
 
   on finish(w: real, h: real) {
     if news_left > 0.0 {
-      t = fit(news, 13.0, 2, 0.0, w - 80.0)
-      wide_ = wide(t, 13.0, 2, 0.0) + 32.0
+      t = fit(news, 13.0, 2, 0.0, w - 80.0, l)
+      wide_ = wide(t, 13.0, 2, 0.0, l) + 32.0
       y = h - 150.0
-      glass((w - wide_) / 2.0, y, wide_, 38.0, 8.0, l.one, 6.0, panel())
-      say_middle(t, w / 2.0, y + 10.0, 13.0, 2, 0.0, high())
+      glass((w - wide_) / 2.0, y, wide_, 38.0, 8.0, l.one, 6.0, l.panel, l)
+      say_middle(t, w / 2.0, y + 10.0, 13.0, 2, 0.0, l.high, l)
     }
     set zones = making
   }
@@ -3863,20 +4112,20 @@ body Disc {
     middle = w / 2.0
     y = h / 2.0 - 120.0
     t = "STELLAR//DISC S"
-    neon(t, middle - wide(t, 26.0, 1, 3.0) / 2.0, y, 26.0, w, l.one)
+    neon(t, middle - wide(t, 26.0, 1, 3.0, l) / 2.0, y, 26.0, w, l.one, l)
     set y = y + 62.0
-    for row in rows_of("Stellar Disc S needs access to your music files to scan for tracks.", 16.0, 2, min(320.0, w - 64.0), 4) {
-      say_middle(row, middle, y, 16.0, 2, 0.2, high())
+    for row in rows_of("Stellar Disc S needs access to your music files to scan for tracks.", 16.0, 2, min(320.0, w - 64.0), 4, l) {
+      say_middle(row, middle, y, 16.0, 2, 0.2, l.high, l)
       set y = y + 24.0
     }
     set y = y + 22.0
-    wide_ = wide("GRANT ACCESS", 16.0, 1, 3.0) + 56.0
-    glass(middle - wide_ / 2.0, y, wide_, 50.0, 14.0, l.one, 16.0, faint(panel(), 0.8))
-    say_middle("GRANT ACCESS", middle, y + 14.0, 16.0, 1, 3.0, l.one)
+    wide_ = wide("GRANT ACCESS", 16.0, 1, 3.0, l) + 56.0
+    glass(middle - wide_ / 2.0, y, wide_, 50.0, 14.0, l.one, 16.0, faint(l.panel, 0.8), l)
+    say_middle("GRANT ACCESS", middle, y + 14.0, 16.0, 1, 3.0, l.one, l)
     add Zone { x = middle - wide_ / 2.0, y = y, w = wide_, h = 50.0, what = "ask", n = 0 } to making
     if asked {
-      for row in rows_of("Android didn't allow it. If it no longer asks, turn on Music and audio for this app in the phone's settings.", 12.0, 2, min(320.0, w - 64.0), 4) {
-        say_middle(row, middle, y + 70.0, 12.0, 2, 0.0, low())
+      for row in rows_of("Android didn't allow it. If it no longer asks, turn on Music and audio for this app in the phone's settings.", 12.0, 2, min(320.0, w - 64.0), 4, l) {
+        say_middle(row, middle, y + 70.0, 12.0, 2, 0.0, l.low, l)
         set y = y + 18.0
       }
     }
@@ -3888,34 +4137,34 @@ body Disc {
   on draw_home(w: real, h: real) {
     bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
     t = "STELLAR//DISC"
-    neon(t, (w - wide(t, 20.0, 1, 3.0)) / 2.0, 14.0, 20.0, w, l.one)
+    neon(t, (w - wide(t, 20.0, 1, 3.0, l)) / 2.0, 14.0, 20.0, w, l.one, l)
     icon("search", w - 88.0, 16.0, 24.0, l.one)
-    icon("settings", w - 40.0, 16.0, 24.0, low())
+    icon("settings", w - 40.0, 16.0, 24.0, l.low)
     add Zone { x = w - 100.0, y = 4.0, w = 48.0, h = 48.0, what = "find", n = 0 } to making
     add Zone { x = w - 52.0, y = 4.0, w = 48.0, h = 48.0, what = "settings", n = 0 } to making
     canvas.only(0.0, 56.0, w, bottom - 56.0)
     top = 56.0 - (scrolls["home"] else 0.0)
     y = top + 18.0
-    say("REGULAR PICKS", 16.0, y, 13.0, 1, 3.0, l.one)
+    say("REGULAR PICKS", 16.0, y, 13.0, 1, 3.0, l.one, l)
     line_ = "Picked from how you've been listening"
     if heard < 10 {
       set line_ = "Learning your taste. The more you play, the better this gets."
     }
-    say_fit(line_, 16.0, y + 18.0, 12.0, 2, 0.4, w - 32.0, low())
+    say_fit(line_, 16.0, y + 18.0, 12.0, 2, 0.4, w - 32.0, l.low, l)
     set y = y + 44.0
     current = -1
     if at >= 0 and at < length(queue) {
       set current = queue[at]
     }
     if length(songs) == 0 {
-      empty_page("◎", "NO MUSIC YET", "Put music files in your Music folder, or pull some in with Uplink.", w / 2.0, y + 40.0, l.one)
+      empty_page("◎", "NO MUSIC YET", "Put music files in your Music folder, or pull some in with Uplink.", w / 2.0, y + 40.0, l.one, l)
       set y = y + 240.0
     } else if length(picks) > 0 {
       n = picks[0]
       s = songs[n]
       card = min(w - 32.0, 620.0)
       high_ = card / 1.45
-      need = "{s.key} {card} {settings.look}"
+      need = "{s.key} {card} {l.name}"
       if need != hero_for and music.ready(s.id) {
         if hero != 0 {
           canvas.forget(hero)
@@ -3928,33 +4177,33 @@ body Disc {
         } else {
           square(cover, 0.0, (high_ - card) / 2.0, card, s.seed, l)
         }
-        canvas.box(0.0, 0.0, card, high_, canvas.linear(0.0, 0.0, 0.0, high_, [faint(void(), 0.0), faint(void(), 0.35), faint(void(), 0.92)]))
+        canvas.box(0.0, 0.0, card, high_, canvas.linear(0.0, 0.0, 0.0, high_, [faint(l.void, 0.0), faint(l.void, 0.35), faint(l.void, 0.92)]))
         canvas.draw_on(0)
         set hero_for = need
       }
       if y + high_ > 40.0 {
         if need == hero_for {
           canvas.picture(hero, 16.0, y, card, high_)
-          trim_corners(16.0, y, card, high_, 14.0, void())
+          trim_corners(16.0, y, card, high_, 14.0, l.void, l)
         } else {
-          cut(16.0, y, card, high_, 14.0)
-          canvas.fill(faint(panel(), 0.8))
+          cut(16.0, y, card, high_, 14.0, l)
+          canvas.fill(faint(l.panel, 0.8))
         }
-        glass(16.0, y, card, high_, 14.0, l.one, 14.0, faint(void(), 0.0))
-        rows = rows_of(s.title, 22.0, 5, card - 104.0, 2)
+        glass(16.0, y, card, high_, 14.0, l.one, 14.0, faint(l.void, 0.0), l)
+        rows = rows_of(s.title, 22.0, 5, card - 104.0, 2, l)
         base = y + high_ - 16.0
-        say_fit(s.artist, 32.0, base - 20.0, 14.0, 2, 0.4, card - 104.0, low())
+        say_fit(s.artist, 32.0, base - 20.0, 14.0, 2, 0.4, card - 104.0, l.low, l)
         for i in 0 to length(rows) - 1 {
-          say(rows[i], 32.0, base - 22.0 - to_real(length(rows) - i) * 27.0, 22.0, 5, 0.2, high())
+          say(rows[i], 32.0, base - 22.0 - to_real(length(rows) - i) * 27.0, 22.0, 5, 0.2, l.high, l)
         }
-        say(reason, 32.0, base - 42.0 - to_real(length(rows)) * 27.0, 11.0, 1, 2.0, l.ink)
+        say(reason, 32.0, base - 42.0 - to_real(length(rows)) * 27.0, 11.0, 1, 2.0, l.ink, l)
         bx = 16.0 + card - 44.0
         by = y + high_ - 44.0
         round_button(bx, by, 28.0, l)
         if current == n {
-          bars(bx - 11.0, by - 11.0, 22.0, time, music.playing(), void())
+          bars(bx - 11.0, by - 11.0, 22.0, time, music.playing(), l.void, l)
         } else {
-          icon("play_arrow", bx - 16.0, by - 16.0, 32.0, void())
+          icon("play_arrow", bx - 16.0, by - 16.0, 32.0, l.void)
         }
         add Zone { x = 16.0, y = y, w = card, h = high_, what = "hero", n = n } to making
       }
@@ -3971,20 +4220,20 @@ body Disc {
           p = songs[picks[i]]
           active = picks[i] == current
           color = faint(l.one, 0.35)
-          title_ = high()
+          title_ = l.high
           if active {
             set color = l.one
             set title_ = l.one
           }
-          glass(x, ty, 236.0, 64.0, 8.0, color, 0.0, faint(panel(), 0.8))
+          glass(x, ty, 236.0, 64.0, 8.0, color, 0.0, faint(l.panel, 0.8), l)
           send self.want(picks[i], false)
-          show_art(arts["s{p.art}"] else 0, x + 6.0, ty + 6.0, 52.0, 8.0, panel())
+          show_art(arts["s{p.art}"] else 0, x + 6.0, ty + 6.0, 52.0, 8.0, l.panel, l)
           if active {
-            canvas.box(x + 6.0, ty + 6.0, 52.0, 52.0, faint(void(), 0.55))
-            bars(x + 23.0, ty + 23.0, 18.0, time, music.playing(), l.one)
+            canvas.box(x + 6.0, ty + 6.0, 52.0, 52.0, faint(l.void, 0.55))
+            bars(x + 23.0, ty + 23.0, 18.0, time, music.playing(), l.one, l)
           }
-          say_fit(p.title, x + 68.0, ty + 13.0, 14.0, 3, 0.3, 158.0, title_)
-          say_fit(p.artist, x + 68.0, ty + 34.0, 12.0, 2, 0.4, 158.0, low())
+          say_fit(p.title, x + 68.0, ty + 13.0, 14.0, 3, 0.3, 158.0, title_, l)
+          say_fit(p.artist, x + 68.0, ty + 34.0, 12.0, 2, 0.4, 158.0, l.low, l)
           add Zone { x = x, y = ty, w = 236.0, h = 64.0, what = "pick", n = picks[i] } to making
         }
       }
@@ -3996,8 +4245,8 @@ body Disc {
     jump_acts = ["library", "uplink", "radio", "swap"]
     jx = 16.0 - (scrolls["jumps"] else 0.0)
     for i in 0 to 3 {
-      jw = chip_width(jump_names[i])
-      chip(jump_names[i], jx, y, false, l.one)
+      jw = chip_width(jump_names[i], l)
+      chip(jump_names[i], jx, y, false, l.one, l)
       add Zone { x = jx, y = y - 6.0, w = jw, h = 42.0, what = jump_acts[i], n = 0 } to making
       set jx = jx + jw + 8.0
     }
@@ -4006,8 +4255,8 @@ body Disc {
     set y = y + 44.0
     // The lists.
     set y = y + 18.0
-    say("PLAYLISTS", 16.0, y, 13.0, 1, 3.0, l.one)
-    tab_x = 26.0 + wide("PLAYLISTS", 13.0, 1, 3.0)
+    say("PLAYLISTS", 16.0, y, 13.0, 1, 3.0, l.one, l)
+    tab_x = 26.0 + wide("PLAYLISTS", 13.0, 1, 3.0, l)
     tab_w = small_tab("+ NEW", tab_x, y - 2.0, l)
     add Zone {
       x = tab_x - 8.0,
@@ -4030,7 +4279,7 @@ body Disc {
       add g to cards
     }
     if length(cards) == 0 {
-      say_fit("Nothing here yet. Tap + NEW to make one.", 16.0, y - 8.0, 12.0, 2, 0.4, w - 32.0, low())
+      say_fit("Nothing here yet. Tap + NEW to make one.", 16.0, y - 8.0, 12.0, 2, 0.4, w - 32.0, l.low, l)
       set y = y + 18.0
     } else {
       set limits["lists"] = max(0.0, to_real(length(cards)) * 132.0 + 20.0 - w)
@@ -4070,7 +4319,7 @@ body Disc {
     }
     if length(pinned_here) > 0 {
       set y = y + 18.0
-      say("PINNED PLAYLISTS", 16.0, y, 13.0, 1, 3.0, l.one)
+      say("PINNED PLAYLISTS", 16.0, y, 13.0, 1, 3.0, l.one, l)
       set y = y + 28.0
       set limits["pinned"] = max(0.0, to_real(length(pinned_here)) * 162.0 + 20.0 - w)
       for i in 0 to length(pinned_here) - 1 {
@@ -4096,7 +4345,7 @@ body Disc {
         if not some {
           set some = true
           set y = y + 18.0
-          say("PINNED SONGS", 16.0, y, 13.0, 1, 3.0, l.one)
+          say("PINNED SONGS", 16.0, y, 13.0, 1, 3.0, l.one, l)
           set y = y + 26.0
         }
         if y < bottom and y + 64.0 > 56.0 {
@@ -4108,14 +4357,14 @@ body Disc {
       }
     }
     if not some and length(songs) > 0 {
-      say_fit("Tip: long-press any song or open a playlist to pin it here.", 16.0, y + 10.0, 12.0, 2, 0.4, w - 32.0, low())
+      say_fit("Tip: long-press any song or open a playlist to pin it here.", 16.0, y + 10.0, 12.0, 2, 0.4, w - 32.0, l.low, l)
       set y = y + 36.0
     }
     // Mixes that make themselves.
     if length(mixes) > 0 {
       set y = y + 18.0
-      say("MADE FROM YOUR LISTENING", 16.0, y, 13.0, 1, 3.0, l.one)
-      say_fit("Mixes that update as your habits change", 16.0, y + 18.0, 12.0, 2, 0.4, w - 32.0, low())
+      say("MADE FROM YOUR LISTENING", 16.0, y, 13.0, 1, 3.0, l.one, l)
+      say_fit("Mixes that update as your habits change", 16.0, y + 18.0, 12.0, 2, 0.4, w - 32.0, l.low, l)
       set y = y + 46.0
       set limits["mixes"] = max(0.0, to_real(length(mixes)) * 162.0 + 20.0 - w)
       for i in 0 to length(mixes) - 1 {
@@ -4167,37 +4416,37 @@ body Disc {
       set bottom = bottom - 60.0
     }
     icon("dashboard", 16.0, 20.0, 24.0, l.one)
-    neon("STELLAR//DISC", 52.0, 10.0, 22.0, w, l.one)
+    neon("STELLAR//DISC", 52.0, 10.0, 22.0, w, l.one, l)
     line_ = "{length(songs)} TRACKS"
-    say(line_, 52.0, 40.0, 11.0, 0, 2.0, low())
-    icon("settings", w - 40.0, 20.0, 24.0, low())
+    say(line_, 52.0, 40.0, 11.0, 0, 2.0, l.low, l)
+    icon("settings", w - 40.0, 20.0, 24.0, l.low)
     icon("cloud_download", w - 88.0, 20.0, 24.0, l.one)
     y = 68.0
     color = faint(l.one, 0.6)
     if searching {
       set color = l.one
     }
-    glass(16.0, y, w - 32.0, 42.0, 8.0, color, 0.0, faint(panel(), 0.8))
+    glass(16.0, y, w - 32.0, 42.0, 8.0, color, 0.0, faint(l.panel, 0.8), l)
     icon("search", 28.0, y + 12.0, 18.0, l.one)
     if query == "" and not searching {
-      say("scan the archive…", 54.0, y + 11.0, 14.0, 0, 0.0, low())
+      say("scan the archive…", 54.0, y + 11.0, 14.0, 0, 0.0, l.low, l)
     } else {
       t = query
       // Show the end of a long search.
-      while wide(t, 14.0, 0, 0.0) > w - 130.0 and length(t) > 1 {
+      while wide(t, 14.0, 0, 0.0, l) > w - 130.0 and length(t) > 1 {
         set t = part(t, 1, length(t))
       }
-      say(t, 54.0, y + 11.0, 14.0, 0, 0.0, high())
+      say(t, 54.0, y + 11.0, 14.0, 0, 0.0, l.high, l)
       if searching and time * 1.6 - to_real(floor(time * 1.6)) < 0.6 {
-        canvas.box(55.0 + wide(t, 14.0, 0, 0.0), y + 11.0, 2.0, 20.0, l.one)
+        canvas.box(55.0 + wide(t, 14.0, 0, 0.0, l), y + 11.0, 2.0, 20.0, l.one)
       }
     }
     set y = 122.0
     x = 16.0 - (scrolls["tabs"] else 0.0)
     names = ["SONGS", "ALBUMS", "ARTISTS", "FOLDERS", "PLAYLISTS"]
     for i in 0 to 4 {
-      wide_ = chip_width(names[i])
-      chip(names[i], x, y, tab == i, l.one)
+      wide_ = chip_width(names[i], l)
+      chip(names[i], x, y, tab == i, l.one, l)
       add Zone { x = x, y = y - 6.0, w = wide_, h = 42.0, what = "tab", n = i } to making
       set x = x + wide_ + 8.0
     }
@@ -4210,7 +4459,7 @@ body Disc {
     add Zone { x = w - 100.0, y = 8.0, w = 48.0, h = 48.0, what = "uplink", n = 0 } to head
     add Zone { x = 16.0, y = 68.0, w = w - 32.0, h = 42.0, what = "find", n = 0 } to head
     if query != "" {
-      icon("close", w - 46.0, 80.0, 18.0, low())
+      icon("close", w - 46.0, 80.0, 18.0, l.low)
       add Zone { x = w - 64.0, y = 66.0, w = 48.0, h = 46.0, what = "clear find", n = 0 } to head
     }
     for z in making {
@@ -4219,7 +4468,7 @@ body Disc {
     set making = [] of Zone
     canvas.only(0.0, y, w, bottom - y)
     if length(songs) == 0 {
-      empty_page("◎", "NO SIGNALS FOUND", "Put music files in your Music folder, or pull some in with Uplink.", w / 2.0, y + 40.0, l.one)
+      empty_page("◎", "NO SIGNALS FOUND", "Put music files in your Music folder, or pull some in with Uplink.", w / 2.0, y + 40.0, l.one, l)
     } else if tab == 0 {
       send self.draw_songs(w, y, bottom)
     } else if tab == 1 {
@@ -4255,37 +4504,37 @@ body Disc {
     if y + 42.0 > top {
       x = 16.0 - (scrolls["tools"] else 0.0)
       start = x
-      chip("▶ PLAY", x, y + 6.0, false, l.one)
+      chip("▶ PLAY", x, y + 6.0, false, l.one, l)
       add Zone {
         x = x,
         y = y,
-        w = chip_width("▶ PLAY"),
+        w = chip_width("▶ PLAY", l),
         h = 42.0,
         what = "play shown",
         n = 0,
       } to making
-      set x = x + chip_width("▶ PLAY") + 8.0
-      chip_icon("SHUFFLE", "shuffle", x, y + 6.0, l.one)
+      set x = x + chip_width("▶ PLAY", l) + 8.0
+      chip_icon("SHUFFLE", "shuffle", x, y + 6.0, l.one, l)
       add Zone {
         x = x,
         y = y,
-        w = chip_width("SHUFFLE") + 22.0,
+        w = chip_width("SHUFFLE", l) + 22.0,
         h = 42.0,
         what = "mix shown",
         n = 0,
       } to making
-      set x = x + chip_width("SHUFFLE") + 30.0
+      set x = x + chip_width("SHUFFLE", l) + 30.0
       t = select_name(selecting)
-      chip(t, x, y + 6.0, selecting, l.one)
-      add Zone { x = x, y = y, w = chip_width(t), h = 42.0, what = "select", n = 0 } to making
-      set x = x + chip_width(t) + 8.0
+      chip(t, x, y + 6.0, selecting, l.one, l)
+      add Zone { x = x, y = y, w = chip_width(t, l), h = 42.0, what = "select", n = 0 } to making
+      set x = x + chip_width(t, l) + 8.0
       set t = "SORT: {order}"
-      wide_ = chip_width(t)
+      wide_ = chip_width(t, l)
       set limits["tools"] = max(0.0, x - start + wide_ + 32.0 - w)
       if limits["tools"] == 0.0 {
         set x = w - 16.0 - wide_
       }
-      chip(t, x, y + 6.0, false, l.one)
+      chip(t, x, y + 6.0, false, l.one, l)
       add Zone { x = x, y = y, w = wide_, h = 42.0, what = "sort", n = 0 } to making
       add Zone { x = 0.0, y = y, w = w, h = 42.0, what = "tools", n = 0 } to strips
     }
@@ -4296,7 +4545,7 @@ body Disc {
       set room = w - 22.0
     }
     if length(shown) == 0 {
-      empty_page("✧", "NO SIGNAL", "Nothing here sounds like \"{query}\".", w / 2.0, y + 30.0, l.one)
+      empty_page("✧", "NO SIGNAL", "Nothing here sounds like \"{query}\".", w / 2.0, y + 30.0, l.one, l)
     }
     first = max(0, floor((top - y) / 64.0))
     for i in first to min(length(shown) - 1, first + floor((bottom - top) / 64.0) + 1) {
@@ -4320,19 +4569,19 @@ body Disc {
       step = min(17.0, (bottom - top - 16.0) / 27.0)
       ry = top + (bottom - top - step * 27.0) / 2.0
       for i in 0 to 26 {
-        color = faint(low(), 0.35)
+        color = faint(l.low, 0.35)
         if i == letter_ {
           set color = l.one
         } else if (starts_at[i] else -1) >= 0 {
-          set color = faint(high(), 0.8)
+          set color = faint(l.high, 0.8)
         }
-        say_middle(part("#ABCDEFGHIJKLMNOPQRSTUVWXYZ", i, 1), w - 11.0, ry + to_real(i) * step + (step - 13.0) / 2.0, min(10.0, step * 0.8), 1, 0.0, color)
+        say_middle(part("#ABCDEFGHIJKLMNOPQRSTUVWXYZ", i, 1), w - 11.0, ry + to_real(i) * step + (step - 13.0) / 2.0, min(10.0, step * 0.8), 1, 0.0, color, l)
       }
       add Zone { x = w - 24.0, y = ry, w = 24.0, h = step * 27.0, what = "rail", n = 0 } to making
       if letter_ >= 0 {
         by = max(top + 4.0, min(bottom - 60.0, ry + to_real(letter_) * step - 28.0))
-        glass(w - 90.0, by, 56.0, 56.0, 14.0, l.one, 12.0, panel())
-        say_middle(part("#ABCDEFGHIJKLMNOPQRSTUVWXYZ", letter_, 1), w - 62.0, by + 10.0, 28.0, 1, 0.0, l.one)
+        glass(w - 90.0, by, 56.0, 56.0, 14.0, l.one, 12.0, l.panel, l)
+        say_middle(part("#ABCDEFGHIJKLMNOPQRSTUVWXYZ", letter_, 1), w - 62.0, by + 10.0, 28.0, 1, 0.0, l.one, l)
       }
     }
   }
@@ -4352,11 +4601,11 @@ body Disc {
       }
       x = 16.0 + to_real(i mod columns) * (side + 12.0)
       g = albums[i]
-      glass(x, ry, side, step - 12.0, 14.0, faint(l.one, 0.45), 0.0, faint(panel(), 0.8))
+      glass(x, ry, side, step - 12.0, 14.0, faint(l.one, 0.45), 0.0, faint(l.panel, 0.8), l)
       send self.want(g.songs[0], true)
-      show_art(arts["l{songs[g.songs[0]].art}"] else 0, x + 8.0, ry + 8.0, side - 16.0, 8.0, panel())
-      say_fit(g.title, x + 8.0, ry + side - 3.0, 14.0, 3, 0.3, side - 16.0, high())
-      say_fit(g.note, x + 8.0, ry + side + 18.0, 12.0, 2, 0.4, side - 16.0, low())
+      show_art(arts["l{songs[g.songs[0]].art}"] else 0, x + 8.0, ry + 8.0, side - 16.0, 8.0, l.panel, l)
+      say_fit(g.title, x + 8.0, ry + side - 3.0, 14.0, 3, 0.3, side - 16.0, l.high, l)
+      say_fit(g.note, x + 8.0, ry + side + 18.0, 12.0, 2, 0.4, side - 16.0, l.low, l)
       add Zone { x = x, y = ry, w = side, h = step - 12.0, what = "album", n = i } to making
     }
     rows = (length(albums) + columns - 1) / columns
@@ -4366,7 +4615,7 @@ body Disc {
   on draw_groups(list_: list of Group, what: text, where: text, w: real, top: real, bottom: real) {
     y = top - (scrolls[where] else 0.0)
     if what == "smart" {
-      say("SMART ORBITS", 16.0, y + 14.0, 11.0, 1, 2.0, low())
+      say("SMART ORBITS", 16.0, y + 14.0, 11.0, 1, 2.0, l.low, l)
       set y = y + 36.0
     }
     for i in max(0, floor((top - y) / 64.0)) to length(list_) - 1 {
@@ -4375,7 +4624,7 @@ body Disc {
         stop
       }
       g = list_[i]
-      color = high()
+      color = l.high
       if what == "smart" {
         set color = l.ink
       }
@@ -4383,16 +4632,16 @@ body Disc {
         send self.want(g.songs[0], false)
         art = songs[g.songs[0]].art
         if what == "artist" {
-          show_round(arts["s{art}"] else 0, 16.0, ry + 8.0, 48.0)
+          show_round(arts["s{art}"] else 0, 16.0, ry + 8.0, 48.0, l)
         } else {
-          show_art(arts["s{art}"] else 0, 16.0, ry + 8.0, 48.0, 8.0, void())
+          show_art(arts["s{art}"] else 0, 16.0, ry + 8.0, 48.0, 8.0, l.void, l)
         }
       } else {
-        glass(16.0, ry + 8.0, 48.0, 48.0, 8.0, faint(l.one, 0.35), 0.0, faint(panel(), 0.8))
-        say_middle("✧", 40.0, ry + 20.0, 18.0, 1, 0.0, faint(l.one, 0.5))
+        glass(16.0, ry + 8.0, 48.0, 48.0, 8.0, faint(l.one, 0.35), 0.0, faint(l.panel, 0.8), l)
+        say_middle("✧", 40.0, ry + 20.0, 18.0, 1, 0.0, faint(l.one, 0.5), l)
       }
-      say_fit(g.title, 76.0, ry + 11.0, 15.0, 3, 0.3, w - 92.0, color)
-      say_fit(g.note, 76.0, ry + 34.0, 12.0, 0, 0.0, w - 92.0, low())
+      say_fit(g.title, 76.0, ry + 11.0, 15.0, 3, 0.3, w - 92.0, color, l)
+      say_fit(g.note, 76.0, ry + 34.0, 12.0, 0, 0.0, w - 92.0, l.low, l)
       add Zone { x = 0.0, y = ry, w = w, h = 64.0, what = what, n = i } to making
     }
     set limits[where] = max(0.0, y - top + (scrolls[where] else 0.0) + to_real(length(list_)) * 64.0 + 12.0 - (bottom - top))
@@ -4402,13 +4651,13 @@ body Disc {
   on draw_lists(w: real, top: real, bottom: real) {
     y = top - (scrolls["smart"] else 0.0)
     q = lower(trim(query))
-    say("SMART ORBITS", 16.0, y + 14.0, 11.0, 1, 2.0, low())
+    say("SMART ORBITS", 16.0, y + 14.0, 11.0, 1, 2.0, l.low, l)
     set y = y + 36.0
     for i in 0 to length(smart) + length(own) {
       g = Group { key = "", title = "NEW PLAYLIST", note = "", songs = [] of whole }
       what = "new list"
       n = 0
-      color = high()
+      color = l.high
       if i < length(smart) {
         set g = smart[i]
         set what = "smart"
@@ -4422,31 +4671,31 @@ body Disc {
           skip
         }
       } else {
-        say("YOUR PLAYLISTS", 16.0, y + 14.0, 11.0, 1, 2.0, low())
+        say("YOUR PLAYLISTS", 16.0, y + 14.0, 11.0, 1, 2.0, l.low, l)
         set y = y + 36.0
       }
       if y + 64.0 > top and y < bottom {
         if what == "new list" {
-          glass(16.0, y + 8.0, 48.0, 48.0, 8.0, l.one, 6.0, faint(panel(), 0.8))
-          say_middle("+", 40.0, y + 16.0, 24.0, 1, 0.0, l.one)
-          say(g.title, 76.0, y + 21.0, 16.0, 1, 2.0, l.one)
+          glass(16.0, y + 8.0, 48.0, 48.0, 8.0, l.one, 6.0, faint(l.panel, 0.8), l)
+          say_middle("+", 40.0, y + 16.0, 24.0, 1, 0.0, l.one, l)
+          say(g.title, 76.0, y + 21.0, 16.0, 1, 2.0, l.one, l)
         } else {
           if length(g.songs) > 0 {
             send self.want(g.songs[0], false)
-            show_art(arts["s{songs[g.songs[0]].art}"] else 0, 16.0, y + 8.0, 48.0, 8.0, void())
+            show_art(arts["s{songs[g.songs[0]].art}"] else 0, 16.0, y + 8.0, 48.0, 8.0, l.void, l)
           } else {
-            glass(16.0, y + 8.0, 48.0, 48.0, 8.0, faint(l.one, 0.35), 0.0, faint(panel(), 0.8))
-            say_middle("◌", 40.0, y + 20.0, 18.0, 1, 0.0, faint(l.one, 0.5))
+            glass(16.0, y + 8.0, 48.0, 48.0, 8.0, faint(l.one, 0.35), 0.0, faint(l.panel, 0.8), l)
+            say_middle("◌", 40.0, y + 20.0, 18.0, 1, 0.0, faint(l.one, 0.5), l)
           }
-          say_fit(g.title, 76.0, y + 11.0, 15.0, 3, 0.3, w - 92.0, color)
-          say_fit(g.note, 76.0, y + 34.0, 12.0, 0, 0.0, w - 92.0, low())
+          say_fit(g.title, 76.0, y + 11.0, 15.0, 3, 0.3, w - 92.0, color, l)
+          say_fit(g.note, 76.0, y + 34.0, 12.0, 0, 0.0, w - 92.0, l.low, l)
         }
         add Zone { x = 0.0, y = y, w = w, h = 64.0, what = what, n = n } to making
       }
       set y = y + 64.0
     }
     if length(own) == 0 {
-      empty_page("☰", "NO PLAYLISTS YET", "Tap NEW PLAYLIST above, or long-press any track to start one.", w / 2.0, y + 24.0, l.one)
+      empty_page("☰", "NO PLAYLISTS YET", "Tap NEW PLAYLIST above, or long-press any track to start one.", w / 2.0, y + 24.0, l.one, l)
       set y = y + 180.0
     }
     set limits["smart"] = max(0.0, y + (scrolls["smart"] else 0.0) - top + 12.0 - (bottom - top))
@@ -4455,7 +4704,7 @@ body Disc {
   // How many songs are picked, and what to do with them.
   on draw_picked(w: real, bottom: real) {
     y = bottom - 56.0
-    glass(12.0, y, w - 24.0, 48.0, 14.0, l.one, 10.0, panel())
+    glass(12.0, y, w - 24.0, 48.0, 14.0, l.one, 10.0, l.panel, l)
     pool = length(shown)
     if in_group {
       set pool = length(group.songs)
@@ -4464,14 +4713,14 @@ body Disc {
     if length(chosen) == pool {
       set every = "NONE"
     }
-    say("{length(chosen)} SELECTED", 26.0, y + 16.0, 12.0, 0, 0.0, high())
+    say("{length(chosen)} SELECTED", 26.0, y + 16.0, 12.0, 0, 0.0, l.high, l)
     x = w - 24.0
     names = ["DONE", "ACTIONS", every]
     acts = ["select", "select act", "select all"]
     for i in 0 to 2 {
-      wide_ = chip_width(names[i])
+      wide_ = chip_width(names[i], l)
       set x = x - wide_
-      chip(names[i], x, y + 9.0, i == 1 and length(chosen) > 0, l.one)
+      chip(names[i], x, y + 9.0, i == 1 and length(chosen) > 0, l.one, l)
       add Zone { x = x, y = y, w = wide_, h = 48.0, what = acts[i], n = 0 } to making
       set x = x - 8.0
     }
@@ -4493,11 +4742,11 @@ body Disc {
     y = top - (scrolls["group"] else 0.0)
     if length(group.songs) == 0 {
       if group.key == "smart:hearts" {
-        empty_page("♡", "NO FAVOURITES YET", "Tap ♥ in Now Playing or the notification, and the song lands here.", w / 2.0, y + 40.0, l.one)
+        empty_page("♡", "NO FAVOURITES YET", "Tap ♥ in Now Playing or the notification, and the song lands here.", w / 2.0, y + 40.0, l.one, l)
       } else if starts(group.key, "playlist:") {
-        empty_page("◌", "EMPTY ORBIT", "Long-press any track and pick this playlist.", w / 2.0, y + 40.0, l.one)
+        empty_page("◌", "EMPTY ORBIT", "Long-press any track and pick this playlist.", w / 2.0, y + 40.0, l.one, l)
       } else {
-        empty_page("✧", "NOTHING HERE YET", "Play some music and this fills up.", w / 2.0, y + 40.0, l.one)
+        empty_page("✧", "NOTHING HERE YET", "Play some music and this fills up.", w / 2.0, y + 40.0, l.one, l)
       }
     }
     for i in max(0, floor((top - y) / 64.0)) to length(group.songs) - 1 {
@@ -4521,7 +4770,7 @@ body Disc {
     }
     set limits["group"] = max(0.0, to_real(length(group.songs)) * 64.0 + 12.0 - (bottom - top))
     canvas.everywhere()
-    icon("arrow_back", 16.0, 20.0, 24.0, high())
+    icon("arrow_back", 16.0, 20.0, 24.0, l.high)
     mine = starts(group.key, "playlist:")
     head = [] of Zone
     icons = [] of text
@@ -4536,58 +4785,58 @@ body Disc {
     ix = w - 8.0
     for i in 0 to length(icons) - 1 {
       set ix = ix - 44.0
-      color = low()
+      color = l.low
       if icons[i] == "push_pin" and has(own_pins, group.key) {
         set color = l.ink
       }
       icon(icons[i], ix + 10.0, 20.0, 24.0, color)
       add Zone { x = ix, y = 8.0, w = 44.0, h = 48.0, what = acts[i], n = 0 } to head
     }
-    neon(group.title, 52.0, 8.0, 18.0, ix - 60.0, l.one)
+    neon(group.title, 52.0, 8.0, 18.0, ix - 60.0, l.one, l)
     note = "{tracks(length(group.songs))}"
     if group.note != note and not has(group.note, note) {
       set note = "{note} · {group.note}"
     }
-    say_fit(note, 52.0, 34.0, 12.0, 2, 0.4, ix - 60.0, low())
+    say_fit(note, 52.0, 34.0, 12.0, 2, 0.4, ix - 60.0, l.low, l)
     add Zone { x = 0.0, y = 4.0, w = 52.0, h = 56.0, what = "back", n = 0 } to head
     if length(group.songs) > 0 {
       x = 16.0 - (scrolls["group tools"] else 0.0)
       start = x
-      chip("▶ PLAY", x, 68.0, false, l.one)
+      chip("▶ PLAY", x, 68.0, false, l.one, l)
       add Zone {
         x = x,
         y = 62.0,
-        w = chip_width("▶ PLAY"),
+        w = chip_width("▶ PLAY", l),
         h = 42.0,
         what = "play group",
         n = 0,
       } to head
-      set x = x + chip_width("▶ PLAY") + 8.0
-      chip_icon("SHUFFLE", "shuffle", x, 68.0, l.one)
+      set x = x + chip_width("▶ PLAY", l) + 8.0
+      chip_icon("SHUFFLE", "shuffle", x, 68.0, l.one, l)
       add Zone {
         x = x,
         y = 62.0,
-        w = chip_width("SHUFFLE") + 22.0,
+        w = chip_width("SHUFFLE", l) + 22.0,
         h = 42.0,
         what = "mix group",
         n = 0,
       } to head
-      set x = x + chip_width("SHUFFLE") + 30.0
+      set x = x + chip_width("SHUFFLE", l) + 30.0
       t = select_name(selecting)
-      chip(t, x, 68.0, selecting, l.one)
-      add Zone { x = x, y = 62.0, w = chip_width(t), h = 42.0, what = "select", n = 0 } to head
-      set x = x + chip_width(t) + 8.0
+      chip(t, x, 68.0, selecting, l.one, l)
+      add Zone { x = x, y = 62.0, w = chip_width(t, l), h = 42.0, what = "select", n = 0 } to head
+      set x = x + chip_width(t, l) + 8.0
       if not mine {
-        chip("+ SAVE AS PLAYLIST", x, 68.0, false, l.one)
+        chip("+ SAVE AS PLAYLIST", x, 68.0, false, l.one, l)
         add Zone {
           x = x,
           y = 62.0,
-          w = chip_width("+ SAVE AS PLAYLIST"),
+          w = chip_width("+ SAVE AS PLAYLIST", l),
           h = 42.0,
           what = "save group",
           n = 0,
         } to head
-        set x = x + chip_width("+ SAVE AS PLAYLIST") + 8.0
+        set x = x + chip_width("+ SAVE AS PLAYLIST", l) + 8.0
       }
       set limits["group tools"] = max(0.0, x - start + 24.0 - w)
       add Zone { x = 0.0, y = 62.0, w = w, h = 42.0, what = "group tools", n = 0 } to strips
@@ -4609,7 +4858,7 @@ body Disc {
     s = songs[n]
     y = h - 74.0
     wide_ = w - 24.0
-    glass(12.0, y, wide_, 66.0, 14.0, l.one, 14.0, faint(panel(), 0.94))
+    glass(12.0, y, wide_, 66.0, 14.0, l.one, 14.0, faint(l.panel, 0.94), l)
     place = begin_at
     if not waiting {
       set place = music.position()
@@ -4618,15 +4867,15 @@ body Disc {
     canvas.box(26.0, y, wide_ - 14.0, 2.0, faint(l.one, 0.15))
     canvas.box(26.0, y, (wide_ - 14.0) * done, 2.0, canvas.linear(26.0, 0.0, 26.0 + max(1.0, (wide_ - 14.0) * done), 0.0, [l.two, l.one]))
     send self.want(n, false)
-    show_art(arts["s{s.art}"] else 0, 22.0, y + 12.0, 44.0, 8.0, panel())
-    say_fit(s.title, 78.0, y + 13.0, 14.0, 3, 0.3, wide_ - 174.0, high())
-    say_fit(s.artist, 78.0, y + 35.0, 12.0, 2, 0.4, wide_ - 174.0, low())
+    show_art(arts["s{s.art}"] else 0, 22.0, y + 12.0, 44.0, 8.0, l.panel, l)
+    say_fit(s.title, 78.0, y + 13.0, 14.0, 3, 0.3, wide_ - 174.0, l.high, l)
+    say_fit(s.artist, 78.0, y + 35.0, 12.0, 2, 0.4, wide_ - 174.0, l.low, l)
     what = "play_arrow"
     if music.playing() {
       set what = "pause"
     }
     icon(what, w - 107.0, y + 18.0, 30.0, l.one)
-    icon("skip_next", w - 56.0, y + 21.0, 24.0, high())
+    icon("skip_next", w - 56.0, y + 21.0, 24.0, l.high)
     add Zone { x = 12.0, y = y, w = wide_, h = 66.0, what = "mini", n = 0 } to making
     add Zone { x = w - 116.0, y = y, w = 48.0, h = 66.0, what = "mini play", n = 0 } to making
     add Zone { x = w - 68.0, y = y, w = 56.0, h = 66.0, what = "mini next", n = 0 } to making
@@ -4637,20 +4886,20 @@ body Disc {
   on draw_player(w: real, h: real, off: real) {
     set making = [] of Zone
     set strips = [] of Zone
-    horizon = floor_at(h)
     canvas.picture(dusk, 0.0, off, w, h)
-    draw_stars(stars, off, w, h, horizon, sun_size(w, h), space, l)
-    moving_sunset(off, w, h, horizon, space, l)
+    if l.page == 0 {
+      scene_moves(scene, view_, stars, off, w, h, disc_place(w, h), space, l)
+    }
     middle = w / 2.0
     if on_radio {
       send self.draw_air(w, h, off)
       return
     }
-    icon("keyboard_arrow_down", 32.0, off + 16.0, 32.0, high())
+    icon("keyboard_arrow_down", 32.0, off + 16.0, 32.0, l.high)
     add Zone { x = 20.0, y = off + 4.0, w = 56.0, h = 56.0, what = "close player", n = 0 } to making
-    say_middle("NOW PLAYING", middle - 12.0, off + 14.0, 12.0, 1, 4.0, l.one)
+    say_middle("NOW PLAYING", middle - 12.0, off + 14.0, 12.0, 1, 4.0, l.one, l)
     if at < 0 or at >= length(queue) {
-      say_middle("NO SIGNAL", middle, off + h / 2.0, 22.0, 4, 0.4, high())
+      say_middle("NO SIGNAL", middle, off + h / 2.0, 22.0, 4, 0.4, l.high, l)
       send self.over(w, h)
       return
     }
@@ -4658,15 +4907,15 @@ body Disc {
     if rotating {
       set line_ = "∞ ROTATION · {at + 1} / {length(queue)}"
     }
-    say_middle(line_, middle - 12.0, off + 35.0, 10.0, 0, 2.0, low())
+    say_middle(line_, middle - 12.0, off + 35.0, 10.0, 0, 2.0, l.low, l)
     n = queue[at]
     s = songs[n]
     if has(hearted, s.key) {
       icon("favorite", w - 108.0, off + 20.0, 24.0, l.ink)
     } else {
-      icon("favorite_border", w - 108.0, off + 20.0, 24.0, high())
+      icon("favorite_border", w - 108.0, off + 20.0, 24.0, l.high)
     }
-    icon("queue_music", w - 60.0, off + 20.0, 24.0, high())
+    icon("queue_music", w - 60.0, off + 20.0, 24.0, l.high)
     add Zone { x = w - 120.0, y = off + 8.0, w = 48.0, h = 48.0, what = "heart", n = n } to making
     add Zone { x = w - 72.0, y = off + 8.0, w = 56.0, h = 48.0, what = "queue", n = 0 } to making
     // On a wide screen the disc is on the left and the rest on the right.
@@ -4724,7 +4973,7 @@ body Disc {
     disc = r * 0.8
     // The record is drawn once for each song, and then only turned.
     full = max(40.0, floor_real(min(canvas.width(), canvas.height()) * 0.4))
-    base = "{full} {settings.look}"
+    base = "{full} {l.name}"
     if base != vinyl_for {
       if vinyl != 0 {
         canvas.forget(vinyl)
@@ -4757,7 +5006,9 @@ body Disc {
       canvas.draw_on(0)
       set record_for = need
     }
-    canvas.glow(x, y, r * 1.12, faint(l.one, 0.3 + 0.2 * energy))
+    if l.page == 0 {
+      canvas.glow(x, y, r * 1.12, faint(l.one, 0.3 + 0.2 * energy))
+    }
     if live > 0.0 {
       for k in 0 to 1 {
         p = time / 2.6 + to_real(k) * 0.5
@@ -4779,7 +5030,7 @@ body Disc {
     canvas.circle(cx, cy, 3.0, canvas.color(255, 255, 255))
     canvas.disc(record, x, y, disc, turn)
     canvas.ring(x, y, disc * 1.015 + 3.0, 6.0, faint(l.one, 0.22 + 0.3 * energy))
-    canvas.circle(x, y, r * 0.05, void())
+    canvas.circle(x, y, r * 0.05, l.void)
     canvas.ring(x, y, r * 0.05, 1.0, faint(l.one, 0.7))
   }
 
@@ -4789,9 +5040,9 @@ body Disc {
     middle = left + room / 2.0
     playing = music.playing()
     // A long title goes round.
-    long = wide(s.title, 22.0, 4, 0.3)
+    long = wide(s.title, 22.0, 4, 0.3, l)
     if long <= room {
-      say_middle(s.title, middle, top, 22.0, 4, 0.3, high())
+      say_middle(s.title, middle, top, 22.0, 4, 0.3, l.high, l)
     } else {
       gap = room / 3.0
       p = time * 30.0 / (long + gap)
@@ -4800,12 +5051,12 @@ body Disc {
         set shift = 0.0
       }
       canvas.only(left, top - 4.0, room, 40.0)
-      say(s.title, left - shift, top, 22.0, 4, 0.3, high())
-      say(s.title, left - shift + long + gap, top, 22.0, 4, 0.3, high())
+      say(s.title, left - shift, top, 22.0, 4, 0.3, l.high, l)
+      say(s.title, left - shift + long + gap, top, 22.0, 4, 0.3, l.high, l)
       canvas.everywhere()
     }
-    t = fit("{s.artist}  //  {s.album}", 13.0, 0, 0.3, room)
-    say_middle(t, middle, top + 32.0, 13.0, 0, 0.3, l.ink)
+    t = fit("{s.artist}  //  {s.album}", 13.0, 0, 0.3, room, l)
+    say_middle(t, middle, top + 32.0, 13.0, 0, 0.3, l.ink, l)
     // The chips.
     y = top + 62.0
     sleeping = "SLEEP"
@@ -4820,9 +5071,9 @@ body Disc {
       set clear_ = "◑ CLEAR VIEW"
     }
     // The clear view only is about the disc, so it makes room while the lyrics are there.
-    widths = chip_width("LYRICS") + chip_width(sleeping) + 22.0 + chip_width(pace) + 16.0
+    widths = chip_width("LYRICS", l) + chip_width(sleeping, l) + 22.0 + chip_width(pace, l) + 16.0
     if not singing {
-      set widths = widths + chip_width(clear_) + 8.0
+      set widths = widths + chip_width(clear_, l) + 8.0
     }
     set limits["chips"] = max(0.0, widths - room)
     x = middle - widths / 2.0
@@ -4831,36 +5082,43 @@ body Disc {
     }
     canvas.only(left, y - 4.0, room, 40.0)
     if not singing {
-      chip(clear_, x, y, clear, l.one)
-      add Zone { x = x, y = y - 6.0, w = chip_width(clear_), h = 42.0, what = "clear", n = 0 } to making
-      set x = x + chip_width(clear_) + 8.0
+      chip(clear_, x, y, clear, l.one, l)
+      add Zone {
+        x = x,
+        y = y - 6.0,
+        w = chip_width(clear_, l),
+        h = 42.0,
+        what = "clear",
+        n = 0,
+      } to making
+      set x = x + chip_width(clear_, l) + 8.0
     }
-    chip("LYRICS", x, y, singing, l.one)
+    chip("LYRICS", x, y, singing, l.one, l)
     add Zone {
       x = x,
       y = y - 6.0,
-      w = chip_width("LYRICS"),
+      w = chip_width("LYRICS", l),
       h = 42.0,
       what = "lyrics",
       n = 0,
     } to making
-    set x = x + chip_width("LYRICS") + 8.0
+    set x = x + chip_width("LYRICS", l) + 8.0
     if sleep_at > 0 or sleep_end {
-      cut(x, y, chip_width(sleeping) + 22.0, 30.0, 8.0)
+      cut(x, y, chip_width(sleeping, l) + 22.0, 30.0, 8.0, l)
       canvas.fill(faint(l.one, 0.25))
     }
-    chip_icon(sleeping, "bedtime", x, y, l.one)
+    chip_icon(sleeping, "bedtime", x, y, l.one, l)
     add Zone {
       x = x,
       y = y - 6.0,
-      w = chip_width(sleeping) + 22.0,
+      w = chip_width(sleeping, l) + 22.0,
       h = 42.0,
       what = "sleep",
       n = 0,
     } to making
-    set x = x + chip_width(sleeping) + 30.0
-    chip(pace, x, y, speed != 1.0, l.one)
-    add Zone { x = x, y = y - 6.0, w = chip_width(pace), h = 42.0, what = "speed", n = 0 } to making
+    set x = x + chip_width(sleeping, l) + 30.0
+    chip(pace, x, y, speed != 1.0, l.one, l)
+    add Zone { x = x, y = y - 6.0, w = chip_width(pace, l), h = 42.0, what = "speed", n = 0 } to making
     canvas.everywhere()
     add Zone { x = left, y = y - 6.0, w = room, h = 42.0, what = "chips", n = 0 } to strips
     // Bars that dance.
@@ -4891,9 +5149,9 @@ body Disc {
     }
     canvas.round_box(thumb - 2.0, y, 4.0, 44.0, 2.0, l.one)
     add Zone { x = left, y = y, w = room, h = 44.0, what = "seek", n = 0 } to making
-    say(clock_text(done * long_), left, y + 48.0, 12.0, 0, 0.0, low())
+    say(clock_text(done * long_), left, y + 48.0, 12.0, 0, 0.0, l.low, l)
     t2 = clock_text(long_)
-    say(t2, left + room - wide(t2, 12.0, 0, 0.0), y + 48.0, 12.0, 0, 0.0, low())
+    say(t2, left + room - wide(t2, 12.0, 0, 0.0, l), y + 48.0, 12.0, 0, 0.0, l.low, l)
     // The buttons.
     set y = top + 256.0
     round_button(middle, y, 40.0, l)
@@ -4901,19 +5159,19 @@ body Disc {
     if playing {
       set what = "pause"
     }
-    icon(what, middle - 21.0, y - 21.0, 42.0, void())
+    icon(what, middle - 21.0, y - 21.0, 42.0, l.void)
     add Zone { x = middle - 42.0, y = y - 42.0, w = 84.0, h = 84.0, what = "play", n = 0 } to making
     far = room / 2.0 - 24.0
     near_ = (far + 40.0) / 2.0 + 4.0
-    mixing = low()
+    mixing = l.low
     if shuffle {
       set mixing = l.one
     }
     icon("shuffle", middle - far - 12.0, y - 12.0, 24.0, mixing)
-    icon("skip_previous", middle - near_ - 19.0, y - 19.0, 38.0, high())
-    icon("skip_next", middle + near_ - 19.0, y - 19.0, 38.0, high())
+    icon("skip_previous", middle - near_ - 19.0, y - 19.0, 38.0, l.high)
+    icon("skip_next", middle + near_ - 19.0, y - 19.0, 38.0, l.high)
     again = "repeat"
-    color = low()
+    color = l.low
     if repeat != "off" {
       set color = l.one
     }
@@ -4941,7 +5199,7 @@ body Disc {
     if lyrics_of != s.key {
       send self.get_lyrics(n)
     }
-    glass(x, y, w, high_, 14.0, faint(l.one, 0.5), 0.0, faint(panel(), 0.92))
+    glass(x, y, w, high_, 14.0, faint(l.one, 0.5), 0.0, faint(l.panel, 0.92), l)
     // The chips at the bottom, in as many rows as they need.
     names = ["FIND ONLINE", "SEARCH", "PASTE", "IMPORT"]
     acts = ["find words", "search words", "paste words", "import words"]
@@ -4952,7 +5210,7 @@ body Disc {
     rows = [[] of whole]
     widths = [0.0]
     for i in 0 to length(names) - 1 {
-      wide_ = chip_width(names[i])
+      wide_ = chip_width(names[i], l)
       last_ = length(rows) - 1
       if widths[last_] + wide_ > w - 24.0 and widths[last_] > 0.0 {
         add [] of whole to rows
@@ -4967,7 +5225,7 @@ body Disc {
     middle = x + w / 2.0
     add Zone { x = x, y = y, w = w, h = high_, what = "words", n = 0 } to making
     if lyrics_are == "ready" {
-      say_middle("from {lyrics.source}", middle, foot - 14.0, 10.0, 0, 0.0, low())
+      say_middle("from {lyrics.source}", middle, foot - 14.0, 10.0, 0, 0.0, l.low, l)
       room = w - 56.0
       need = "{s.key} {round(room)}"
       if sung_for != need {
@@ -4981,7 +5239,7 @@ body Disc {
         for part_ in sung {
           for row in part_.rows {
             if ry > y - 24.0 and ry < y + view {
-              say_middle(row, middle, ry, 16.0, 2, 0.2, high())
+              say_middle(row, middle, ry, 16.0, 2, 0.2, l.high, l)
             }
             set ry = ry + 24.0
           }
@@ -4995,26 +5253,26 @@ body Disc {
       canvas.stroke(3.0, l.one)
     } else {
       ry = y + max(20.0, view / 2.0 - 50.0)
-      say_middle("No lyrics for this track yet.", middle, ry, 15.0, 3, 0.3, high())
-      for row in rows_of("Find them online, search by hand, paste them, or import an .lrc file.", 13.0, 2, w - 60.0, 3) {
+      say_middle("No lyrics for this track yet.", middle, ry, 15.0, 3, 0.3, l.high, l)
+      for row in rows_of("Find them online, search by hand, paste them, or import an .lrc file.", 13.0, 2, w - 60.0, 3, l) {
         set ry = ry + 24.0
-        say_middle(row, middle, ry, 13.0, 2, 0.3, low())
+        say_middle(row, middle, ry, 13.0, 2, 0.3, l.low, l)
       }
     }
     cy = foot
     for r in 0 to length(rows) - 1 {
       cx = middle - (widths[r] - 8.0) / 2.0
       for i in rows[r] {
-        chip(names[i], cx, cy + 2.0, false, l.one)
+        chip(names[i], cx, cy + 2.0, false, l.one, l)
         add Zone {
           x = cx,
           y = cy - 2.0,
-          w = chip_width(names[i]),
+          w = chip_width(names[i], l),
           h = 38.0,
           what = acts[i],
           n = 0,
         } to making
-        set cx = cx + chip_width(names[i]) + 8.0
+        set cx = cx + chip_width(names[i], l) + 8.0
       }
       set cy = cy + 38.0
     }
@@ -5031,13 +5289,13 @@ body Disc {
         if t == "" {
           set t = "♪"
         }
-        rows = wrap(t, 17.0, 4, room / 1.14)
+        rows = wrap(t, 17.0, 4, room / 1.14, l)
         add Sung { y = y, rows = rows } to sung
         set y = y + 20.0 + to_real(length(rows)) * 24.0
       }
     } else {
       for t in split(lyrics.plain, "\n") {
-        rows = wrap(t, 16.0, 2, room)
+        rows = wrap(t, 16.0, 2, room, l)
         add Sung { y = y, rows = rows } to sung
         set y = y + to_real(length(rows)) * 24.0
       }
@@ -5077,16 +5335,16 @@ body Disc {
         far = to_real(abs(i - now))
         fade = max(0.35, min(1.0, 1.0 - far * 0.18))
         size = 17.0
-        color = faint(high(), 0.85 * fade)
+        color = faint(l.high, 0.85 * fade)
         if i == now {
           set size = 19.0
           set color = l.one
           canvas.round_box(x + 14.0, top + 2.0, w - 28.0, tall - 4.0, 10.0, faint(l.one, 0.12))
         } else if i < now {
-          set color = faint(low(), 0.6 * fade)
+          set color = faint(l.low, 0.6 * fade)
         }
         for k in 0 to length(sung[i].rows) - 1 {
-          say_middle(sung[i].rows[k], x + w / 2.0, top + 11.0 + to_real(k) * 24.0 - (size - 17.0) / 2.0, size, 4, 0.0, color)
+          say_middle(sung[i].rows[k], x + w / 2.0, top + 11.0 + to_real(k) * 24.0 - (size - 17.0) / 2.0, size, 4, 0.0, color, l)
         }
         up = max(0.0, y - top)
         down_ = max(0.0, top + tall - y - view)
@@ -5115,40 +5373,40 @@ body Disc {
     pair = ["◉ AUTOPILOT", "MANUAL CONTROL"]
     x = 16.0
     for i in 0 to 1 {
-      chip(pair[i], x, y + 6.0, more_.manual == (i == 1), l.one)
-      add Zone { x = x, y = y, w = chip_width(pair[i]), h = 42.0, what = "manual", n = i } to making
-      set x = x + chip_width(pair[i]) + 8.0
+      chip(pair[i], x, y + 6.0, more_.manual == (i == 1), l.one, l)
+      add Zone { x = x, y = y, w = chip_width(pair[i], l), h = 42.0, what = "manual", n = i } to making
+      set x = x + chip_width(pair[i], l) + 8.0
     }
     t = "Pick how good it should be. Uplink handles the rest."
     if more_.manual {
       set t = "Every dial: formats, bitrates and what to skip."
     }
-    say_fit(t, 16.0, y + 46.0, 12.0, 2, 0.3, room, low())
+    say_fit(t, 16.0, y + 46.0, 12.0, 2, 0.3, room, l.low, l)
     set y = y + 80.0
     // The link.
-    label("SIGNAL SOURCE", y)
+    label("SIGNAL SOURCE", y, l)
     set y = y + 24.0
     color = faint(l.one, 0.6)
     if typing == "address" {
       set color = l.one
     }
-    glass(16.0, y, room, 46.0, 8.0, color, 0.0, faint(panel(), 0.85))
+    glass(16.0, y, room, 46.0, 8.0, color, 0.0, faint(l.panel, 0.85), l)
     icon("link", 28.0, y + 14.0, 18.0, l.one)
     set t = address
-    while wide(t, 13.0, 0, 0.0) > room - 124.0 and length(t) > 1 {
+    while wide(t, 13.0, 0, 0.0, l) > room - 124.0 and length(t) > 1 {
       set t = part(t, 1, length(t))
     }
     if address == "" and typing != "address" {
-      say("https://…", 56.0, y + 14.0, 13.0, 0, 0.0, low())
+      say("https://…", 56.0, y + 14.0, 13.0, 0, 0.0, l.low, l)
     }
-    say(t, 56.0, y + 14.0, 13.0, 0, 0.0, high())
+    say(t, 56.0, y + 14.0, 13.0, 0, 0.0, l.high, l)
     if typing == "address" and time * 1.6 - to_real(floor(time * 1.6)) < 0.6 {
-      canvas.box(57.0 + wide(t, 13.0, 0, 0.0), y + 13.0, 2.0, 20.0, l.one)
+      canvas.box(57.0 + wide(t, 13.0, 0, 0.0, l), y + 13.0, 2.0, 20.0, l.one)
     }
     add Zone { x = 16.0, y = y, w = room, h = 46.0, what = "address", n = 0 } to making
     if address == "" {
-      paste_w = wide("PASTE", 12.0, 1, 2.0)
-      say("PASTE", w - 32.0 - paste_w, y + 15.0, 12.0, 1, 2.0, l.one)
+      paste_w = wide("PASTE", 12.0, 1, 2.0, l)
+      say("PASTE", w - 32.0 - paste_w, y + 15.0, 12.0, 1, 2.0, l.one, l)
       add Zone {
         x = w - 48.0 - paste_w,
         y = y,
@@ -5158,30 +5416,30 @@ body Disc {
         n = 0,
       } to making
     } else {
-      icon("close", w - 50.0, y + 14.0, 18.0, low())
+      icon("close", w - 50.0, y + 14.0, 18.0, l.low)
       add Zone { x = w - 68.0, y = y, w = 52.0, h = 46.0, what = "clear address", n = 0 } to making
     }
     set y = y + 54.0
-    say_fit("YouTube, SoundCloud, Bandcamp and 1,000+ other stations.", 16.0, y, 12.0, 2, 0.3, room, low())
+    say_fit("YouTube, SoundCloud, Bandcamp and 1,000+ other stations.", 16.0, y, 12.0, 2, 0.3, room, l.low, l)
     set y = y + 34.0
     // Only ask about playlists when the link is one.
     kind = link_kind(address)
     if kind == "list" or kind == "one in a list" or more_.manual {
-      label("CONVOY DETECTED", y)
+      label("CONVOY DETECTED", y, l)
       set y = y + 22.0
       set x = 16.0
       names = ["JUST THIS ONE", "THE WHOLE PLAYLIST"]
       for i in 0 to 1 {
-        chip(names[i], x, y, whole_list == (i == 1), l.one)
+        chip(names[i], x, y, whole_list == (i == 1), l.one, l)
         add Zone {
           x = x,
           y = y - 6.0,
-          w = chip_width(names[i]),
+          w = chip_width(names[i], l),
           h = 42.0,
           what = "whole",
           n = i,
         } to making
-        set x = x + chip_width(names[i]) + 8.0
+        set x = x + chip_width(names[i], l) + 8.0
       }
       set y = y + 38.0
       set t = ""
@@ -5193,7 +5451,7 @@ body Disc {
         set t = "That's a single track."
       }
       if t != "" {
-        say_fit(t, 16.0, y, 12.0, 2, 0.3, room, low())
+        say_fit(t, 16.0, y, 12.0, 2, 0.3, room, l.low, l)
         set y = y + 18.0
       }
       set y = y + 16.0
@@ -5203,10 +5461,10 @@ body Disc {
     numbers = [] of whole
     lit = 0
     if not more_.manual {
-      label("SIGNAL STRENGTH", y)
+      label("SIGNAL STRENGTH", y, l)
       set y = y + 22.0
       set y = y + chips_at(["★ BEST", "BALANCED", "DATA SAVER"], more_.quality, 16.0, y, room, l)
-      for z in chip_zones(["★ BEST", "BALANCED", "DATA SAVER"], "quality", [0, 1, 2], 16.0, y - 38.0 * to_real(chip_rows(["★ BEST", "BALANCED", "DATA SAVER"], room)), room) {
+      for z in chip_zones(["★ BEST", "BALANCED", "DATA SAVER"], "quality", [0, 1, 2], 16.0, y - 38.0 * to_real(chip_rows(["★ BEST", "BALANCED", "DATA SAVER"], room, l)), room, l) {
         add z to making
       }
       set t = [
@@ -5214,10 +5472,10 @@ body Disc {
         "Plays on anything, even old car stereos. About 6 MB a song.",
         "Light on storage and data. About 3 MB a song.",
       ][more_.quality]
-      say_fit(t, 16.0, y, 12.0, 2, 0.3, room, l.ink)
+      say_fit(t, 16.0, y, 12.0, 2, 0.3, room, l.ink, l)
       set y = y + 34.0
     } else {
-      label("AUDIO FORMAT", y)
+      label("AUDIO FORMAT", y, l)
       set y = y + 22.0
       set choices = ["MP3", "M4A", "OPUS", "ORIGINAL"]
       for i in 0 to 3 {
@@ -5225,7 +5483,7 @@ body Disc {
           set lit = i
         }
       }
-      for z in chip_zones(choices, "format", [0, 1, 2, 3], 16.0, y, room) {
+      for z in chip_zones(choices, "format", [0, 1, 2, 3], 16.0, y, room, l) {
         add z to making
       }
       set y = y + chips_at(choices, lit, 16.0, y, room, l)
@@ -5235,10 +5493,10 @@ body Disc {
         "Small files, great quality. Without a cover in the file.",
         "Best audio stream exactly as the site serves it.",
       ][lit]
-      say_fit(t, 16.0, y, 12.0, 2, 0.3, room, l.ink)
+      say_fit(t, 16.0, y, 12.0, 2, 0.3, room, l.ink, l)
       set y = y + 34.0
       if more_.format != "best" {
-        label("BITRATE", y)
+        label("BITRATE", y, l)
         set y = y + 22.0
         set lit = -1
         for i in 0 to 3 {
@@ -5246,36 +5504,36 @@ body Disc {
             set lit = i
           }
         }
-        for z in chip_zones(["320K", "256K", "192K", "128K"], "kbps", [320, 256, 192, 128], 16.0, y, room) {
+        for z in chip_zones(["320K", "256K", "192K", "128K"], "kbps", [320, 256, 192, 128], 16.0, y, room, l) {
           add z to making
         }
         set y = y + chips_at(["320K", "256K", "192K", "128K"], lit, 16.0, y, room, l) + 12.0
       }
     }
     // Where it goes.
-    label("DOCK IT IN", y)
+    label("DOCK IT IN", y, l)
     set y = y + 22.0
-    say("✓ LIBRARY · Music/Stellar Disc S", 16.0, y, 12.0, 1, 0.5, l.one)
+    say("✓ LIBRARY · Music/Stellar Disc S", 16.0, y, 12.0, 1, 0.5, l.one, l)
     set y = y + 28.0
     set choices = ["NO PLAYLIST"]
     set numbers = [-1]
     set lit = 0
     for i in 0 to length(lists) - 1 {
-      add fit(upper(lists[i].name), 12.0, 1, 2.0, room - 60.0) to choices
+      add fit(upper(lists[i].name), 12.0, 1, 2.0, room - 60.0, l) to choices
       add i to numbers
       if lists[i].id == target {
         set lit = i + 1
       }
     }
-    for z in chip_zones(choices, "target", numbers, 16.0, y, room) {
+    for z in chip_zones(choices, "target", numbers, 16.0, y, room, l) {
       add z to making
     }
     set y = y + chips_at(choices, lit, 16.0, y, room, l)
-    chip("+ NEW PLAYLIST", 16.0, y, false, l.one)
+    chip("+ NEW PLAYLIST", 16.0, y, false, l.one, l)
     add Zone {
       x = 16.0,
       y = y - 6.0,
-      w = chip_width("+ NEW PLAYLIST"),
+      w = chip_width("+ NEW PLAYLIST", l),
       h = 42.0,
       what = "target new",
       n = 0,
@@ -5291,25 +5549,25 @@ body Disc {
     set y = y + 74.0
     // Go.
     if link_in(address) != "" {
-      glass(16.0, y, room, 56.0, 14.0, l.one, 18.0, void())
-      cut(16.0, y, room, 56.0, 14.0)
+      glass(16.0, y, room, 56.0, 14.0, l.one, 18.0, l.void, l)
+      cut(16.0, y, room, 56.0, 14.0, l)
       canvas.fill(canvas.linear(16.0, 0.0, w - 16.0, 0.0, [l.one, l.two]))
-      say_middle("TRANSMIT ▶", w / 2.0, y + 18.0, 15.0, 1, 4.0, void())
+      say_middle("TRANSMIT ▶", w / 2.0, y + 18.0, 15.0, 1, 4.0, l.void, l)
       add Zone { x = 16.0, y = y, w = room, h = 56.0, what = "transmit", n = 0 } to making
     } else {
-      glass(16.0, y, room, 56.0, 14.0, faint(low(), 0.4), 0.0, faint(panel(), 0.6))
-      say_middle("TRANSMIT ▶", w / 2.0, y + 18.0, 15.0, 1, 4.0, low())
+      glass(16.0, y, room, 56.0, 14.0, faint(l.low, 0.4), 0.0, faint(l.panel, 0.6), l)
+      say_middle("TRANSMIT ▶", w / 2.0, y + 18.0, 15.0, 1, 4.0, l.low, l)
     }
     set y = y + 66.0
-    say_fit("Only beam down what you have the rights to.", 16.0, y, 11.0, 2, 0.3, room, low())
+    say_fit("Only beam down what you have the rights to.", 16.0, y, 11.0, 2, 0.3, room, l.low, l)
     set y = y + 36.0
     // What is on its way.
     set jobs_at = y + (scrolls["uplink"] else 0.0) - top
     if length(jobs) == 0 {
-      empty_page("⇣", "NO TRANSMISSIONS YET", "Paste a link above, or share one to Stellar Disc S from any app.", w / 2.0, y, l.one)
+      empty_page("⇣", "NO TRANSMISSIONS YET", "Paste a link above, or share one to Stellar Disc S from any app.", w / 2.0, y, l.one, l)
       set y = y + 170.0
     } else {
-      label("TRANSMISSIONS", y)
+      label("TRANSMISSIONS", y, l)
       resting = false
       for j in jobs {
         if not active(j.state) {
@@ -5317,8 +5575,8 @@ body Disc {
         }
       }
       if resting {
-        cw = wide("CLEAR DONE", 11.0, 1, 2.0)
-        say("CLEAR DONE", w - 16.0 - cw, y, 11.0, 1, 2.0, l.one)
+        cw = wide("CLEAR DONE", 11.0, 1, 2.0, l)
+        say("CLEAR DONE", w - 16.0 - cw, y, 11.0, 1, 2.0, l.one, l)
         add Zone {
           x = w - 28.0 - cw,
           y = y - 14.0,
@@ -5332,10 +5590,10 @@ body Disc {
       for i in 0 to length(jobs) - 1 {
         n = length(jobs) - 1 - i
         j = jobs[n]
-        lines = rows_of(j.words, 13.0, 2, room - 24.0, 4)
+        lines = rows_of(j.words, 13.0, 2, room - 24.0, 4, l)
         more_lines = [] of text
         if j.detail != "" and opened == j.wish.id {
-          set more_lines = wrap(j.detail, 11.0, 0, room - 24.0)
+          set more_lines = wrap(j.detail, 11.0, 0, room - 24.0, l)
         }
         tall = 58.0 + to_real(length(lines)) * 18.0
         if active(j.state) {
@@ -5347,7 +5605,7 @@ body Disc {
         if y < bottom and y + tall > top {
           draw_job(j, lines, more_lines, 16.0, y, room, tall, l)
           if active(j.state) {
-            icon("close", w - 50.0, y + 14.0, 20.0, low())
+            icon("close", w - 50.0, y + 14.0, 20.0, l.low)
             add Zone { x = w - 66.0, y = y, w = 50.0, h = 50.0, what = "stop job", n = n } to making
           } else if j.detail != "" {
             add Zone { x = 16.0, y = y, w = room, h = tall, what = "job more", n = n } to making
@@ -5358,29 +5616,29 @@ body Disc {
       set y = y + 8.0
     }
     // The engine.
-    label("ENGINE", y)
+    label("ENGINE", y, l)
     set y = y + 22.0
     account = "SIGN IN TO YOUTUBE"
     if signed_in {
       set account = "✓ SIGNED IN · SIGN OUT"
     }
-    for z in chip_zones([account], "sign in", [0], 16.0, y, room) {
+    for z in chip_zones([account], "sign in", [0], 16.0, y, room, l) {
       add z to making
     }
     set y = y + chips_at([account], -1, 16.0, y, room, l)
-    for z in chip_zones(["UPDATE yt-dlp"], "update engine", [0], 16.0, y, room) {
+    for z in chip_zones(["UPDATE yt-dlp"], "update engine", [0], 16.0, y, room, l) {
       add z to making
     }
     set y = y + chips_at(["UPDATE yt-dlp"], -1, 16.0, y, room, l)
-    for row in rows_of("Signing in helps when YouTube says no. Only its cookies are kept, locked on your phone, never your password.", 11.0, 2, room - 20.0, 4) {
-      say(row, 16.0, y, 11.0, 2, 0.2, low())
+    for row in rows_of("Signing in helps when YouTube says no. Only its cookies are kept, locked on your phone, never your password.", 11.0, 2, room - 20.0, 4, l) {
+      say(row, 16.0, y, 11.0, 2, 0.2, l.low, l)
       set y = y + 16.0
     }
     set limits["uplink"] = max(0.0, y + (scrolls["uplink"] else 0.0) + 20.0 - bottom)
     set scrolls["uplink"] = min(scrolls["uplink"] else 0.0, limits["uplink"])
     canvas.everywhere()
-    icon("arrow_back", 16.0, 20.0, 24.0, high())
-    neon("UPLINK", 52.0, 8.0, 22.0, w, l.one)
+    icon("arrow_back", 16.0, 20.0, 24.0, l.high)
+    neon("UPLINK", 52.0, 8.0, 22.0, w, l.one, l)
     state = "yt-dlp {version}"
     if engine == "unpacking" {
       set state = "warming up the engine…"
@@ -5389,7 +5647,7 @@ body Disc {
     } else if version == "" {
       set state = "yt-dlp is booting…"
     }
-    say(state, 52.0, 38.0, 11.0, 0, 1.0, low())
+    say(state, 52.0, 38.0, 11.0, 0, 1.0, l.low, l)
     send self.cover_edges(top, bottom, h)
     send self.add_zones([Zone {
         x = 0.0,
@@ -5408,18 +5666,18 @@ body Disc {
     y = h - 74.0
     wide_ = w - 24.0
     playing = music.playing()
-    glass(12.0, y, wide_, 66.0, 14.0, l.one, 14.0, faint(panel(), 0.94))
+    glass(12.0, y, wide_, 66.0, 14.0, l.one, 14.0, faint(l.panel, 0.94), l)
     canvas.box(26.0, y, wide_ - 14.0, 2.0, faint(l.one, 0.2 + 0.4 * live))
-    station_art(air, logos[air.id] else 0, 22.0, y + 12.0, 44.0, panel(), l)
+    station_art(air, logos[air.id] else 0, 22.0, y + 12.0, 44.0, l.panel, l)
     line_ = air_line(air, air_state, air_why, air_title, playing, clock.now() - air_from > 8000)
-    say_fit(air.name, 78.0, y + 13.0, 14.0, 3, 0.3, wide_ - 174.0, high())
-    say_fit(line_, 78.0, y + 35.0, 12.0, 2, 0.4, wide_ - 174.0, low())
+    say_fit(air.name, 78.0, y + 13.0, 14.0, 3, 0.3, wide_ - 174.0, l.high, l)
+    say_fit(line_, 78.0, y + 35.0, 12.0, 2, 0.4, wide_ - 174.0, l.low, l)
     what = "play_arrow"
     if playing {
       set what = "pause"
     }
     icon(what, w - 107.0, y + 18.0, 30.0, l.one)
-    icon("skip_next", w - 56.0, y + 21.0, 24.0, high())
+    icon("skip_next", w - 56.0, y + 21.0, 24.0, l.high)
     add Zone { x = 12.0, y = y, w = wide_, h = 66.0, what = "mini", n = 0 } to making
     add Zone { x = w - 116.0, y = y, w = 48.0, h = 66.0, what = "mini play", n = 0 } to making
     add Zone { x = w - 68.0, y = y, w = 56.0, h = 66.0, what = "mini next", n = 0 } to making
@@ -5429,17 +5687,17 @@ body Disc {
   on draw_air(w: real, h: real, off: real) {
     playing = music.playing()
     middle = w / 2.0
-    icon("keyboard_arrow_down", 32.0, off + 16.0, 32.0, high())
+    icon("keyboard_arrow_down", 32.0, off + 16.0, 32.0, l.high)
     add Zone { x = 20.0, y = off + 4.0, w = 56.0, h = 56.0, what = "close player", n = 0 } to making
-    say_middle("NOW PLAYING", middle, off + 14.0, 12.0, 1, 4.0, l.one)
+    say_middle("NOW PLAYING", middle, off + 14.0, 12.0, 1, 4.0, l.one, l)
     t = "● ON AIR"
     if air_state == "tuning" {
       set t = "TUNING IN…"
     } else if air_state == "off" {
       set t = "NO SIGNAL"
     }
-    say_middle(t, middle, off + 35.0, 10.0, 0, 2.0, low())
-    icon("radio", w - 60.0, off + 20.0, 24.0, high())
+    say_middle(t, middle, off + 35.0, 10.0, 0, 2.0, l.low, l)
+    icon("radio", w - 60.0, off + 20.0, 24.0, l.high)
     add Zone { x = w - 72.0, y = off + 8.0, w = 56.0, h = 48.0, what = "radio", n = 0 } to making
     sideways = w > h
     left = 24.0
@@ -5466,20 +5724,20 @@ body Disc {
       set title = air.name
       set under = about_station(air)
     }
-    long = wide(title, 22.0, 4, 0.3)
+    long = wide(title, 22.0, 4, 0.3, l)
     if long <= room {
-      say_middle(title, center, low_, 22.0, 4, 0.3, high())
+      say_middle(title, center, low_, 22.0, 4, 0.3, l.high, l)
     } else {
       // A long title goes round.
       gap = room / 3.0
       p = time * 30.0 / (long + gap)
       shift = max(0.0, (p - to_real(floor(p))) * (long + gap) - 40.0)
       canvas.only(left, low_ - 4.0, room, 40.0)
-      say(title, left - shift, low_, 22.0, 4, 0.3, high())
-      say(title, left - shift + long + gap, low_, 22.0, 4, 0.3, high())
+      say(title, left - shift, low_, 22.0, 4, 0.3, l.high, l)
+      say(title, left - shift + long + gap, low_, 22.0, 4, 0.3, l.high, l)
       canvas.everywhere()
     }
-    say_middle(fit(under, 13.0, 0, 0.3, room), center, low_ + 32.0, 13.0, 0, 0.3, l.ink)
+    say_middle(fit(under, 13.0, 0, 0.3, room, l), center, low_ + 32.0, 13.0, 0, 0.3, l.ink, l)
     // The chips.
     cy = low_ + 62.0
     names = ["☆ SAVE STATION", "SLEEP"]
@@ -5497,7 +5755,7 @@ body Disc {
     }
     total = -8.0
     for name in names {
-      set total = total + chip_width(name) + 8.0
+      set total = total + chip_width(name, l) + 8.0
     }
     set limits["chips"] = max(0.0, total - room)
     cx = center - total / 2.0
@@ -5506,16 +5764,16 @@ body Disc {
     }
     canvas.only(left, cy - 4.0, room, 40.0)
     for i in 0 to length(names) - 1 {
-      chip(names[i], cx, cy, i == 0 and saved or i == 1 and sleep_at > 0, l.one)
+      chip(names[i], cx, cy, i == 0 and saved or i == 1 and sleep_at > 0, l.one, l)
       add Zone {
         x = cx,
         y = cy - 6.0,
-        w = chip_width(names[i]),
+        w = chip_width(names[i], l),
         h = 42.0,
         what = acts[i],
         n = 0,
       } to making
-      set cx = cx + chip_width(names[i]) + 8.0
+      set cx = cx + chip_width(names[i], l) + 8.0
     }
     canvas.everywhere()
     add Zone { x = left, y = cy - 6.0, w = room, h = 42.0, what = "chips", n = 0 } to strips
@@ -5529,8 +5787,8 @@ body Disc {
       set t = "LIVE"
       set glow_ = 0.5 + 0.5 * sin(time * 200.0)
     }
-    canvas.circle(left + 4.0, ly + 21.0, 4.0, faint(red(), 0.3 + 0.7 * max(0.0, glow_)))
-    say(t, left + 16.0, ly + 13.0, 12.0, 0, 3.0, low())
+    canvas.circle(left + 4.0, ly + 21.0, 4.0, faint(l.red, 0.3 + 0.7 * max(0.0, glow_)))
+    say(t, left + 16.0, ly + 13.0, 12.0, 0, 3.0, l.low, l)
     // The buttons.
     by = low_ + 256.0
     round_button(center, by, 40.0, l)
@@ -5538,11 +5796,11 @@ body Disc {
     if playing {
       set what = "pause"
     }
-    icon(what, center - 21.0, by - 21.0, 42.0, void())
+    icon(what, center - 21.0, by - 21.0, 42.0, l.void)
     add Zone { x = center - 42.0, y = by - 42.0, w = 84.0, h = 84.0, what = "play", n = 0 } to making
     step = (room / 2.0 + 16.0) / 2.0 + 4.0
-    icon("skip_previous", center - step - 19.0, by - 19.0, 38.0, high())
-    icon("skip_next", center + step - 19.0, by - 19.0, 38.0, high())
+    icon("skip_previous", center - step - 19.0, by - 19.0, 38.0, l.high)
+    icon("skip_next", center + step - 19.0, by - 19.0, 38.0, l.high)
     add Zone {
       x = center - step - 27.0,
       y = by - 30.0,
@@ -5564,6 +5822,402 @@ body Disc {
 
   // ---- the FX rack ----
 
+  // What is on a page of the settings.
+  on draw_config(w: real, h: real) {
+    bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
+    top = 64.0
+    canvas.only(0.0, top, w, bottom - top)
+    y = top - (scrolls["settings"] else 0.0)
+    begin_ = y
+    room = min(w - 32.0, 760.0)
+    left = (w - room) / 2.0
+    version_ = trim(files.packed("version.txt") else "")
+    many = tracks(length(songs))
+    fade = "No fade"
+    if listening.fade > 0 {
+      set fade = "Fade {listening.fade}s"
+    }
+    folds_ = [] of Fold
+    if config == "" {
+      theme = "Cyber · {scene.name}"
+      if visuals.theme == 1 and visuals.charcoal {
+        set theme = "Ink · charcoal"
+      } else if visuals.theme == 1 {
+        set theme = "Ink · paper"
+      }
+      sound = "Off"
+      if rack.on_ and rack.sound != "" {
+        set sound = "Sound: {rack.sound}"
+      } else if rack.on_ and rack.preset >= 0 {
+        set sound = "Preset: {presets_are()[rack.preset]}"
+      } else if rack.on_ {
+        set sound = "Custom curve"
+      }
+      level = fade
+      if rack.even {
+        set level = "{fade} · leveled"
+      }
+      ready = "Not signed in"
+      if signed_in {
+        set ready = "Signed in"
+      }
+      half = (room - 12.0) / 2.0
+      signs = ["◐", "♫", "≋", "⇣", "▤", "⌬"]
+      names = ["VISUALS", "AUDIO", "FX RACK", "UPLINK", "ARCHIVE", "SYSTEM"]
+      values = [theme, level, sound, ready, many, "v{version_} · help"]
+      set y = y + 10.0
+      for i in 0 to 5 {
+        x = left + to_real(i mod 2) * (half + 12.0)
+        ty = y + to_real(i / 2) * 130.0
+        draw_tile("0{i + 1}", signs[i], names[i], values[i], i == 2, x, ty, half, 118.0, l)
+        what = "config"
+        n = i
+        if i == 2 {
+          set what = "fx"
+        } else if i > 2 {
+          set n = i - 1
+        }
+        add Zone { x = x, y = ty, w = half, h = 118.0, what = what, n = n } to making
+      }
+      set y = y + 400.0
+      say("QUICK JUMPS", left, y, 11.0, 1, 2.0, l.low, l)
+      set y = y + 22.0
+      jumps = [
+        link_to("Gestures & tips", "Every swipe, tap and shortcut in one list", "config", 5),
+        link_to("Credits", "Responsible use, licenses, and whose photos these are", "config", 6),
+      ]
+      if closed_why != "" {
+        add link_to("Copy why it closed", closed_why, "closed", 0) to jumps
+      }
+      for j in jumps {
+        draw_setting(j, left, y, room, l)
+        for z in row_zones(j, left, y, room, l) {
+          add z to making
+        }
+        set y = y + row_high(j, room, l)
+      }
+    } else if config == "VISUALS" {
+      about = "The neon cockpit: deep space, glowing edges and animated backdrops."
+      name = "Cyber"
+      if visuals.theme == 1 {
+        set about = "A comic page: paper, ink, dots and comic lettering."
+        set name = "Ink"
+      }
+      rows = [chips_(["◉ CYBER", "✎ INK"], "theme", visuals.theme), words_(about)]
+      if visuals.theme == 1 {
+        add switch_("Charcoal paper", "Dark paper with pale ink. Easier on the eyes at night.", "charcoal", visuals.charcoal) to rows
+      }
+      add Fold { name = "THEME", value = name, is_open = true, rows = rows } to folds_
+      if visuals.theme == 1 {
+        add Fold {
+          name = "INK",
+          value = "{split(l.name, " ")[0]} INK",
+          is_open = true,
+          rows = [
+            row_("inks", "", "", "", visuals.ink, visuals.charcoal),
+            words_("Ink pages have their own paper behind the player. Switch back to Cyber for the scenes and photos."),
+          ],
+        } to folds_
+      } else {
+        add Fold {
+          name = "ACCENT",
+          value = all_looks()[settings.look].name,
+          is_open = true,
+          rows = [row_("accents", "", "", "", settings.look, false)],
+        } to folds_
+        set about = "YOUR PHOTO can be any picture on this device. The others are named in Credits."
+        if visuals.scene == "yours" {
+          set about = "Tap YOUR PHOTO again to choose another one."
+        }
+        add Fold {
+          name = "BACKDROP",
+          value = scene.name,
+          is_open = true,
+          rows = [row_("scenes", "", "", "", 0, false), words_(about)],
+        } to folds_
+      }
+      set rows = [] of Row
+      if visuals.theme == 0 {
+        add switch_("Pure black", "Backgrounds without any light. Saves battery on OLED screens.", "black", visuals.black) to rows
+        add switch_("Moving stars", "Turn this off to save battery.", "moving", visuals.moving) to rows
+      }
+      add switch_("Modern home", "Off begins with the library instead of picks and mixes.", "modern", visuals.modern) to rows
+      add Fold { name = "DISPLAY", value = "", is_open = true, rows = rows } to folds_
+    } else if config == "AUDIO" {
+      add Fold {
+        name = "PLAYBACK",
+        value = fade,
+        is_open = true,
+        rows = [
+          link_to("FX rack", "Equalizer, bass, surround, reverb, balance, speed, pitch and your own sounds", "fx", 0),
+          words_("Smooth change between songs: the next one comes in while the last one goes out."),
+          chips_(["OFF", "2S", "4S", "6S", "8S"], "fade", listening.fade / 2),
+          switch_("Volume leveling", "Evens out loud and quiet tracks, handy for songs from different places.", "fx even", rack.even),
+          switch_("Bluetooth auto-play", "Goes on playing when your headphones or car connect, while the app is open or in the background.", "bluetooth", listening.bluetooth),
+        ],
+      } to folds_
+      moves = "Simulated"
+      if more_.bars {
+        set moves = "Real"
+      }
+      add Fold {
+        name = "VISUALIZER",
+        value = moves,
+        is_open = true,
+        rows = [switch_("Real sound bars", "The bars follow the actual music. Android calls the permission microphone, but only this app's own sound is read.", "bars", more_.bars)],
+      } to folds_
+    } else if config == "UPLINK" {
+      add Fold {
+        name = "DOWNLOADS",
+        value = "",
+        is_open = true,
+        rows = [
+          link_to("Open Uplink", "Get songs from links", "uplink", 0),
+          chips_(["UPDATE yt-dlp"], "update engine", -1),
+        ],
+      } to folds_
+      add Fold {
+        name = "YOUTUBE SIGN-IN",
+        value = "",
+        is_open = true,
+        rows = [
+          words_("Helps if YouTube thinks you're a bot. Only its cookies are kept, locked on your phone, never your password. A spare account is safest: Google can flag accounts that download a lot."),
+          chips_([account_words(signed_in)], "sign in", -1),
+        ],
+      } to folds_
+    } else if config == "ARCHIVE" {
+      add Fold {
+        name = "LIBRARY",
+        value = many,
+        is_open = true,
+        rows = [
+          words_(many),
+          link_to("Scan again", "Finds new files right away", "rescan", 0),
+        ],
+      } to folds_
+      rows = [words_("None. You can hide a folder from its own page.")]
+      if length(hidden_folders) > 0 {
+        set rows = [link_to("{length(hidden_folders)} hidden", "Show them again", "hidden", 0)]
+      }
+      add Fold {
+        name = "HIDDEN FOLDERS",
+        value = "{length(hidden_folders)}",
+        is_open = true,
+        rows = rows,
+      } to folds_
+      add Fold {
+        name = "LYRICS",
+        value = "",
+        is_open = true,
+        rows = [switch_("Find lyrics by itself", "Looks up title and artist on lrclib.net when you open the lyrics. Off means only when you ask.", "auto lyrics", more_.lyrics)],
+      } to folds_
+    } else if config == "SYSTEM" {
+      add Fold {
+        name = "STELLAR DISC S",
+        value = version_,
+        is_open = true,
+        rows = [words_("Version {version_}, made in Perigree. The first Stellar Disc goes on next to it until this one can do everything.")],
+      } to folds_
+      rows = [
+        link_to("Gestures & tips", "Every swipe, tap and shortcut in one list", "config", 5),
+        link_to("Credits", "Responsible use, licenses, and whose photos these are", "config", 6),
+      ]
+      if closed_why != "" {
+        add link_to("Copy why it closed", closed_why, "closed", 0) to rows
+      }
+      add Fold { name = "HELP", value = "", is_open = true, rows = rows } to folds_
+    } else if config == "TIPS" {
+      for group_ in tips_() {
+        high_ = 56.0 + to_real(length(group_) / 2) * 34.0
+        set y = y + 12.0
+        glass(left, y, room, high_, 14.0, faint(l.one, 0.5), 0.0, faint(l.panel, 0.85), l)
+        say(group_[0], left + 16.0, y + 14.0, 13.0, 1, 2.0, l.one, l)
+        for i in 0 to length(group_) / 2 - 1 {
+          ry = y + 46.0 + to_real(i) * 34.0
+          say_fit(group_[1 + i * 2], left + 16.0, ry, 14.0, 2, 0.2, room * 0.45 - 16.0, l.high, l)
+          say_fit(group_[2 + i * 2], left + room * 0.47, ry + 1.0, 13.0, 2, 0.2, room * 0.53 - 14.0, l.low, l)
+        }
+        set y = y + high_
+      }
+    } else {
+      set y = y + 12.0
+      for t in [
+        "Only download what you have the rights to: your own uploads, music that is offered for free, or what its license allows, such as Creative Commons.",
+        "Many sites, YouTube among them, don't allow downloads outside their own apps. How you use Uplink is up to you, and so is following the rules where you live.",
+        "Stellar Disc S doesn't host or share anything. It only saves what you point it at, onto your own device.",
+      ] {
+        for row in rows_of(t, 13.0, 2, room, 6, l) {
+          say(row, left, y, 13.0, 2, 0.2, l.high, l)
+          set y = y + 18.0
+        }
+        set y = y + 8.0
+      }
+      number = 0
+      for part_ in 0 to 1 {
+        list_ = made_with()
+        title = "MADE WITH"
+        if part_ == 1 {
+          set list_ = photos_by()
+          set title = "BACKDROP PHOTOS"
+        }
+        high_ = 52.0 + to_real(length(list_)) * 50.0
+        set y = y + 8.0
+        glass(left, y, room, high_, 14.0, faint(l.ink, 0.7), 0.0, faint(l.panel, 0.85), l)
+        say(title, left + 16.0, y + 14.0, 13.0, 1, 2.0, l.ink, l)
+        for i in 0 to length(list_) - 1 {
+          c = list_[i]
+          ry = y + 44.0 + to_real(i) * 50.0
+          rw = wide(c.rights, 11.0, 0, 0.0, l)
+          say_fit(c.name, left + 16.0, ry, 14.0, 4, 0.2, room - 48.0 - rw, l.high, l)
+          say(c.rights, left + room - 16.0 - rw, ry + 2.0, 11.0, 0, 0.0, l.low, l)
+          say_fit(c.by, left + 16.0, ry + 20.0, 12.0, 2, 0.2, room - 32.0, l.low, l)
+          add Zone { x = left, y = ry - 6.0, w = room, h = 50.0, what = "visit", n = number } to making
+          set number = number + 1
+        }
+        set y = y + high_
+      }
+    }
+    for i in 0 to length(folds_) - 1 {
+      f = folds_[i]
+      set f.is_open = folds["{config} {i}"] else true
+      set y = y + 12.0
+      high_ = fold_high(f, room, l)
+      if y < bottom and y + high_ > top {
+        fold_frame(f, left, y, room, high_, l)
+        add Zone { x = left, y = y, w = room, h = 46.0, what = "fold", n = i } to making
+        if f.is_open {
+          ry = y + 46.0
+          for r in f.rows {
+            if r.kind == "scenes" {
+              send self.draw_shelf(left + 16.0, ry, room - 32.0, top, bottom)
+            } else {
+              draw_setting(r, left + 16.0, ry, room - 32.0, l)
+            }
+            for z in row_zones(r, left + 16.0, ry, room - 32.0, l) {
+              add z to making
+            }
+            set ry = ry + row_high(r, room - 32.0, l)
+          }
+        }
+      }
+      set y = y + high_
+    }
+    set y = y + 24.0
+    send self.end_config(w, h, top, bottom, y - begin_)
+  }
+
+  on end_config(w: real, h: real, top: real, bottom: real, tall: real) {
+    canvas.everywhere()
+    set limits["settings"] = max(0.0, tall - (bottom - top))
+    set scrolls["settings"] = min(scrolls["settings"] else 0.0, limits["settings"])
+    icon("arrow_back", 16.0, 20.0, 24.0, l.high)
+    title = "SYSTEM CONFIG"
+    note = "STELLAR//DISC S · ALL SYSTEMS NOMINAL"
+    if config != "" {
+      set title = config
+      set note = "CONFIG // {config}"
+    }
+    neon(title, 52.0, 8.0, 20.0, w - 60.0, l.one, l)
+    say_fit(note, 52.0, 38.0, 10.0, 0, 2.0, w - 60.0, l.low, l)
+    head = [] of Zone
+    add Zone { x = 0.0, y = 4.0, w = 52.0, h = 56.0, what = "leave tool", n = 0 } to head
+    send self.cover_edges(top, bottom, h)
+    send self.add_zones(head)
+    send self.front(w, h)
+  }
+
+  // All backdrops, small. They're drawn one after another on a layer, and shown from there.
+  on draw_shelf(x: real, y: real, room: real, top: real, bottom: real) {
+    all = all_scenes()
+    across = scenes_across(room)
+    step = room / to_real(across)
+    pw = step - 6.0
+    ph = scene_high(room)
+    tall = ph + 38.0
+    shelf_w = step * to_real(across)
+    shelf_h = ph * rows_needed(length(all), across)
+    need = "{room} {l.name}"
+    if need != shelf_for {
+      if shelf != 0 {
+        canvas.forget(shelf)
+      }
+      set shelf = canvas.layer(shelf_w, shelf_h)
+      set shelf_for = need
+      set shelved = 0
+    }
+    if shelved < length(all) and shelf != 0 {
+      s = all[shelved]
+      // Drawn larger, so that it looks as it will behind the player.
+      bw = pw * 2.5
+      bh = ph * 2.5
+      one = canvas.layer(bw, bh)
+      if one != 0 {
+        canvas.draw_on(one)
+        small_ = 0
+        if s.photo == "yours" and yours > 0 {
+          set small_ = canvas.open("scene_yours") else 0
+        } else if s.photo != "" and s.photo != "yours" {
+          set small_ = canvas.load("scenes/{s.id}_small.jpg") else 0
+        }
+        middle = Middle { x = bw / 2.0, y = bh * 0.4, r = bw * 0.3 }
+        if s.photo == "" {
+          clouds(bw, bh, l)
+          scene_still(s, 0, bw, bh, middle, l)
+          scene_moves(s, 0, stars, 0.0, bw, bh, middle, 2.0, l)
+        } else if small_ != 0 {
+          iw = to_real(canvas.picture_width(small_))
+          ih = to_real(canvas.picture_height(small_))
+          scale = max(bw / iw, bh / ih)
+          canvas.picture(small_, (bw - iw * scale) / 2.0, (bh - ih * scale) / 2.0, iw * scale, ih * scale)
+        } else {
+          clouds(bw, bh, l)
+          canvas.line(bw * 0.38, bh / 2.0, bw * 0.62, bh / 2.0, 3.0, l.one)
+          canvas.line(bw / 2.0, bh / 2.0 - bw * 0.12, bw / 2.0, bh / 2.0 + bw * 0.12, 3.0, l.one)
+        }
+        canvas.draw_on(shelf)
+        canvas.picture(one, to_real(shelved mod across) * step, to_real(shelved / across) * ph, pw, ph)
+        canvas.draw_on(0)
+        canvas.only(0.0, top, canvas.width(), bottom - top)
+        canvas.forget(one)
+        if small_ != 0 {
+          canvas.forget(small_)
+        }
+      }
+      set shelved = shelved + 1
+    }
+    for i in 0 to length(all) - 1 {
+      sx = to_real(i mod across) * step
+      sy = to_real(i / across)
+      px = x + sx + 3.0
+      py = y + sy * tall
+      if py > bottom or py + tall < top {
+        skip
+      }
+      color = l.low
+      thick = 1.0
+      rim = faint(l.low, 0.3)
+      if all[i].id == visuals.scene {
+        set color = l.one
+        set thick = 2.0
+        set rim = l.one
+      }
+      a = max(py, top)
+      b = min(py + ph, bottom)
+      if i < shelved and shelf != 0 and b > a {
+        canvas.only(px, a, pw, b - a)
+        canvas.picture(shelf, px - sx, py - sy * ph, shelf_w, shelf_h)
+        canvas.only(0.0, top, canvas.width(), bottom - top)
+      }
+      trim_corners(px, py, pw, ph, 8.0, l.panel, l)
+      cut(px + 0.5, py + 0.5, pw - 1.0, ph - 1.0, 8.0, l)
+      canvas.stroke(thick, rim)
+      rows = rows_of(upper(all[i].name), 9.0, 0, pw + 4.0, 2, l)
+      for k in 0 to length(rows) - 1 {
+        say_middle(rows[k], px + pw / 2.0, py + ph + 4.0 + to_real(k) * 11.0, 9.0, 0, 0.0, color, l)
+      }
+    }
+  }
+
   on draw_rack(w: real, h: real) {
     bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
     top = 64.0
@@ -5574,7 +6228,7 @@ body Disc {
     switch_row("Effects on", "Balance, speed and pitch work either way.", rack.on_, y, w, l)
     add Zone { x = 0.0, y = y, w = w, h = 56.0, what = "fx on", n = 0 } to making
     set y = y + 68.0
-    label("PRESETS", y)
+    label("PRESETS", y, l)
     set y = y + 22.0
     names = [] of text
     for t in presets_are() {
@@ -5584,11 +6238,11 @@ body Disc {
     if rack.sound == "" {
       set lit = rack.preset
     }
-    for z in chip_zones(names, "fx preset", [] of whole, 16.0, y, room) {
+    for z in chip_zones(names, "fx preset", [] of whole, 16.0, y, room, l) {
       add z to making
     }
     set y = y + chips_at(names, lit, 16.0, y - 6.0, room, l) + 14.0
-    label("MY SOUNDS", y)
+    label("MY SOUNDS", y, l)
     set y = y + 22.0
     set names = [] of text
     set lit = -1
@@ -5602,7 +6256,7 @@ body Disc {
     if lit >= 0 {
       add "✕ DELETE {upper(rack.sound)}" to names
     }
-    mine = chip_zones(names, "fx sound", [] of whole, 16.0, y, room)
+    mine = chip_zones(names, "fx sound", [] of whole, 16.0, y, room, l)
     for i in 0 to length(mine) - 1 {
       z = mine[i]
       if i == length(sounds) {
@@ -5613,7 +6267,7 @@ body Disc {
       add z to making
     }
     set y = y + chips_at(names, lit, 16.0, y - 6.0, room, l)
-    say_fit("A saved sound keeps every slider below, plus speed and pitch.", 16.0, y, 11.0, 2, 0.3, room, low())
+    say_fit("A saved sound keeps every slider below, plus speed and pitch.", 16.0, y, 11.0, 2, 0.3, room, l.low, l)
     set y = y + 30.0
     // The equalizer.
     value = "Custom"
@@ -5632,8 +6286,8 @@ body Disc {
     if is_open {
       for i in 0 to length(tones) - 1 {
         ry = y + 76.0 + to_real(i) * 40.0
-        say(tone_name(tones[i]), 30.0, ry - 8.0, 11.0, 0, 0.0, low())
-        draw_fader(fader_at(rack, i), true, 82.0, ry, room - 132.0, l.one, rack.on_)
+        say(tone_name(tones[i]), 30.0, ry - 8.0, 11.0, 0, 0.0, l.low, l)
+        draw_fader(fader_at(rack, i), true, 82.0, ry, room - 132.0, l.one, rack.on_, l)
         add Zone {
           x = 82.0,
           y = ry - 20.0,
@@ -5643,13 +6297,13 @@ body Disc {
           n = i,
         } to making
         t = decibels(rack.bands[i] else 0.0)
-        say(t, w - 28.0 - wide(t, 11.0, 0, 0.0), ry - 8.0, 11.0, 0, 0.0, high())
+        say(t, w - 28.0 - wide(t, 11.0, 0, 0.0, l), ry - 8.0, 11.0, 0, 0.0, l.high, l)
       }
       t = "Values are in dB."
       if length(tones) == 0 {
         set t = "This phone doesn't offer an equalizer to apps."
       }
-      say_fit(t, 30.0, y + tall - 28.0, 11.0, 2, 0.3, room - 28.0, low())
+      say_fit(t, 30.0, y + tall - 28.0, 11.0, 2, 0.3, room - 28.0, l.low, l)
     }
     set y = y + tall + 12.0
     // The others, two next to each other.
@@ -5688,33 +6342,33 @@ body Disc {
       if is_open and i == 3 {
         for k in 0 to 6 {
           ry = y + 60.0 + to_real(k) * 30.0
-          color = high()
+          color = l.high
           canvas.ring(x + 21.0, ry + 11.0, 6.0, 1.5, faint(l.one, 0.8))
           if rack.room == k {
             set color = l.one
             canvas.circle(x + 21.0, ry + 11.0, 3.0, l.one)
           }
-          say_fit(rooms_are()[k], x + 36.0, ry + 2.0, 13.0, 2, 0.2, half - 44.0, color)
+          say_fit(rooms_are()[k], x + 36.0, ry + 2.0, 13.0, 2, 0.2, half - 44.0, color, l)
           add Zone { x = x, y = ry - 2.0, w = half, h = 30.0, what = "fx room", n = k } to making
         }
-        draw_note(notes[i], x + 14.0, y + 276.0, half - 28.0)
+        draw_note(notes[i], x + 14.0, y + 276.0, half - 28.0, l)
       } else if is_open and i == 5 {
-        say("SPEED {speed}×", x + 14.0, y + 60.0, 10.0, 0, 0.0, low())
-        draw_fader(fader_at(rack, 104), false, fx_, y + 92.0, fw, l.two, true)
+        say("SPEED {speed}×", x + 14.0, y + 60.0, 10.0, 0, 0.0, l.low, l)
+        draw_fader(fader_at(rack, 104), false, fx_, y + 92.0, fw, l.two, true, l)
         add Zone { x = fx_, y = y + 72.0, w = fw, h = 40.0, what = "fader", n = 104 } to making
-        say("PITCH {rack.pitch}", x + 14.0, y + 118.0, 10.0, 0, 0.0, low())
-        draw_fader(fader_at(rack, 105), false, fx_, y + 150.0, fw, l.two, true)
+        say("PITCH {rack.pitch}", x + 14.0, y + 118.0, 10.0, 0, 0.0, l.low, l)
+        draw_fader(fader_at(rack, 105), false, fx_, y + 150.0, fw, l.two, true, l)
         add Zone { x = fx_, y = y + 130.0, w = fw, h = 40.0, what = "fader", n = 105 } to making
-        say("RESET", x + 14.0, y + 178.0, 11.0, 1, 1.5, l.one)
+        say("RESET", x + 14.0, y + 178.0, 11.0, 1, 1.5, l.one, l)
         add Zone { x = x, y = y + 170.0, w = half, h = 36.0, what = "fx pace", n = 0 } to making
       } else if is_open {
         n = [100, 101, 102, 0, 103][i]
-        draw_fader(fader_at(rack, n), n == 103, fx_, y + 78.0, fw, l.two, rack.on_ or n == 103)
+        draw_fader(fader_at(rack, n), n == 103, fx_, y + 78.0, fw, l.two, rack.on_ or n == 103, l)
         add Zone { x = fx_, y = y + 58.0, w = fw, h = 40.0, what = "fader", n = n } to making
         if n == 103 {
-          say("L", x + 16.0, y + 98.0, 11.0, 0, 0.0, low())
-          say("R", x + half - 24.0, y + 98.0, 11.0, 0, 0.0, low())
-          say_middle("CENTER", x + half / 2.0, y + 98.0, 10.0, 1, 1.0, l.one)
+          say("L", x + 16.0, y + 98.0, 11.0, 0, 0.0, l.low, l)
+          say("R", x + half - 24.0, y + 98.0, 11.0, 0, 0.0, l.low, l)
+          say_middle("CENTER", x + half / 2.0, y + 98.0, 10.0, 1, 1.0, l.one, l)
           add Zone {
             x = x + half / 2.0 - 44.0,
             y = y + 92.0,
@@ -5724,7 +6378,7 @@ body Disc {
             n = 0,
           } to making
         } else {
-          draw_note(notes[i], x + 14.0, y + 100.0, half - 28.0)
+          draw_note(notes[i], x + 14.0, y + 100.0, half - 28.0, l)
         }
       }
       if i mod 2 == 1 {
@@ -5739,23 +6393,23 @@ body Disc {
     switch_row("Volume leveling", "Evens out loud and quiet tracks", rack.even, y, w, l)
     add Zone { x = 0.0, y = y, w = w, h = 56.0, what = "fx even", n = 0 } to making
     set y = y + 70.0
-    chip("RESET ALL EFFECTS", 16.0, y, false, l.one)
+    chip("RESET ALL EFFECTS", 16.0, y, false, l.one, l)
     add Zone {
       x = 16.0,
       y = y - 6.0,
-      w = chip_width("RESET ALL EFFECTS"),
+      w = chip_width("RESET ALL EFFECTS", l),
       h = 42.0,
       what = "fx reset",
       n = 0,
     } to making
     set y = y + 46.0
-    say_fit("Everything here applies to all that Stellar Disc S plays.", 16.0, y, 12.0, 2, 0.3, room, low())
+    say_fit("Everything here applies to all that Stellar Disc S plays.", 16.0, y, 12.0, 2, 0.3, room, l.low, l)
     set y = y + 40.0
     canvas.everywhere()
     set limits["fx"] = max(0.0, y - begin_ - (bottom - top))
     set scrolls["fx"] = min(scrolls["fx"] else 0.0, limits["fx"])
-    icon("arrow_back", 16.0, 20.0, 24.0, high())
-    neon("FX RACK", 52.0, 14.0, 20.0, w - 60.0, l.one)
+    icon("arrow_back", 16.0, 20.0, 24.0, l.high)
+    neon("FX RACK", 52.0, 14.0, 20.0, w - 60.0, l.one, l)
     head = [] of Zone
     add Zone { x = 0.0, y = 4.0, w = 52.0, h = 56.0, what = "leave tool", n = 0 } to head
     send self.cover_edges(top, bottom, h)
@@ -5766,33 +6420,33 @@ body Disc {
   on draw_radio(w: real, h: real) {
     bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
     head = [] of Zone
-    icon("arrow_back", 16.0, 20.0, 24.0, high())
-    neon("RADIO", 52.0, 14.0, 20.0, w, l.one)
+    icon("arrow_back", 16.0, 20.0, 24.0, l.high)
+    neon("RADIO", 52.0, 14.0, 20.0, w, l.one, l)
     add Zone { x = 0.0, y = 4.0, w = 52.0, h = 56.0, what = "leave tool", n = 0 } to head
-    x = w - 16.0 - chip_width("+ ADD")
-    chip("+ ADD", x, 17.0, false, l.one)
+    x = w - 16.0 - chip_width("+ ADD", l)
+    chip("+ ADD", x, 17.0, false, l.one, l)
     add Zone {
       x = x,
       y = 10.0,
-      w = chip_width("+ ADD"),
+      w = chip_width("+ ADD", l),
       h = 44.0,
       what = "add station",
       n = 0,
     } to head
     if on_radio {
-      set x = x - 8.0 - chip_width("● ON AIR")
-      chip("● ON AIR", x, 17.0, true, l.one)
+      set x = x - 8.0 - chip_width("● ON AIR", l)
+      chip("● ON AIR", x, 17.0, true, l.one, l)
       add Zone {
         x = x,
         y = 10.0,
-        w = chip_width("● ON AIR"),
+        w = chip_width("● ON AIR", l),
         h = 44.0,
         what = "air player",
         n = 0,
       } to head
     }
     row_ = chip_strip(["DISCOVER", "★ FAVOURITES", "YOUR LINKS", "RECENT"], dial, "dial", scrolls["dials"] else 0.0, 68.0, l)
-    set limits["dials"] = strip_most(["DISCOVER", "★ FAVOURITES", "YOUR LINKS", "RECENT"], w)
+    set limits["dials"] = strip_most(["DISCOVER", "★ FAVOURITES", "YOUR LINKS", "RECENT"], w, l)
     add Zone { x = 0.0, y = 62.0, w = w, h = 42.0, what = "dials", n = 0 } to strips
     for z in row_ {
       add z to head
@@ -5802,7 +6456,7 @@ body Disc {
       input(typed_in["station"] else "", "Search stations or genres", typing == "station", 16.0, y, w - 32.0, time, l)
       add Zone { x = 16.0, y = y, w = w - 32.0, h = 42.0, what = "type station", n = 0 } to head
       if (typed_in["station"] else "") != "" {
-        icon("close", w - 46.0, y + 12.0, 18.0, low())
+        icon("close", w - 46.0, y + 12.0, 18.0, l.low)
         add Zone {
           x = w - 64.0,
           y = y - 2.0,
@@ -5831,7 +6485,7 @@ body Disc {
           add z to head
         }
       }
-      set limits["sources"] = strip_most(names, w)
+      set limits["sources"] = strip_most(names, w, l)
       add Zone { x = 0.0, y = y - 6.0, w = w, h = 42.0, what = "sources", n = 0 } to strips
       set y = y + 38.0
       tags = [] of text
@@ -5845,7 +6499,7 @@ body Disc {
       for z in chip_strip(tags, lit, "genre", scrolls["genres"] else 0.0, y, l) {
         add z to head
       }
-      set limits["genres"] = strip_most(tags, w)
+      set limits["genres"] = strip_most(tags, w, l)
       add Zone { x = 0.0, y = y - 6.0, w = w, h = 42.0, what = "genres", n = 0 } to strips
       set y = y + 40.0
     }
@@ -5858,24 +6512,24 @@ body Disc {
       if ry + 72.0 > y and ry < bottom {
         s = list_[i]
         active = on_radio and s.id == air.id
-        color = high()
+        color = l.high
         if active {
           canvas.box(0.0, ry, w, 72.0, faint(l.one, 0.08))
           set color = l.one
         }
         send self.want_logo(s)
-        station_art(s, logos[s.id] else 0, 16.0, ry + 12.0, 48.0, void(), l)
+        station_art(s, logos[s.id] else 0, 16.0, ry + 12.0, 48.0, l.void, l)
         room = w - 76.0 - 64.0
         if active {
-          canvas.box(16.0, ry + 12.0, 48.0, 48.0, faint(void(), 0.55))
-          bars(31.0, ry + 27.0, 18.0, time, playing, l.one)
+          canvas.box(16.0, ry + 12.0, 48.0, 48.0, faint(l.void, 0.55))
+          bars(31.0, ry + 27.0, 18.0, time, playing, l.one, l)
         }
-        say_fit(s.name, 76.0, ry + 9.0, 15.0, 3, 0.3, room, color)
-        say_fit(about_station(s), 76.0, ry + 31.0, 12.0, 2, 0.3, room, low())
-        say(upper(s.source), 76.0, ry + 49.0, 10.0, 0, 1.5, faint(low(), 0.7))
+        say_fit(s.name, 76.0, ry + 9.0, 15.0, 3, 0.3, room, color, l)
+        say_fit(about_station(s), 76.0, ry + 31.0, 12.0, 2, 0.3, room, l.low, l)
+        say(upper(s.source), 76.0, ry + 49.0, 10.0, 0, 1.5, faint(l.low, 0.7), l)
         add Zone { x = 0.0, y = ry, w = w - 60.0, h = 72.0, what = "station", n = i } to making
         star = "star_border"
-        set color = low()
+        set color = l.low
         if loved(loved_stations, s.id) {
           set star = "star"
           set color = l.one
@@ -5892,18 +6546,18 @@ body Disc {
       set ry = ry + 72.0
     } else if length(list_) == 0 {
       if dial == 0 and not reached {
-        empty_page("◎", "NO SIGNAL", "I can't reach the station lists. Check your connection, then tap a source again.", w / 2.0, y + 30.0, l.one)
+        empty_page("◎", "NO SIGNAL", "I can't reach the station lists. Check your connection, then tap a source again.", w / 2.0, y + 30.0, l.one, l)
       } else if dial == 0 {
-        empty_page("◎", "NOTHING ON THIS BAND", "No stations match. Try another word, genre or source.", w / 2.0, y + 30.0, l.one)
+        empty_page("◎", "NOTHING ON THIS BAND", "No stations match. Try another word, genre or source.", w / 2.0, y + 30.0, l.one, l)
       } else if dial == 1 {
-        empty_page("★", "NO FAVOURITES YET", "Tap the star on any station, or SAVE STATION while it plays.", w / 2.0, y + 30.0, l.one)
+        empty_page("★", "NO FAVOURITES YET", "Tap the star on any station, or SAVE STATION while it plays.", w / 2.0, y + 30.0, l.one, l)
       } else if dial == 2 {
-        empty_page("◎", "ADD YOUR OWN", "Tap + ADD for a stream's link, or a .pls or .m3u link from a station's website.", w / 2.0, y + 30.0, l.one)
+        empty_page("◎", "ADD YOUR OWN", "Tap + ADD for a stream's link, or a .pls or .m3u link from a station's website.", w / 2.0, y + 30.0, l.one, l)
       } else {
-        empty_page("◎", "NOTHING YET", "Stations you play show up here.", w / 2.0, y + 30.0, l.one)
+        empty_page("◎", "NOTHING YET", "Stations you play show up here.", w / 2.0, y + 30.0, l.one, l)
       }
     } else if dial == 0 {
-      say_middle("From radio-browser.info, SomaFM and dir.xiph.org", w / 2.0, ry + 14.0, 11.0, 2, 0.2, low())
+      say_middle("From radio-browser.info, SomaFM and dir.xiph.org", w / 2.0, ry + 14.0, 11.0, 2, 0.2, l.low, l)
       set ry = ry + 44.0
     }
     set limits["radio"] = max(0.0, ry + (scrolls["radio"] else 0.0) + 8.0 - bottom)
@@ -5915,13 +6569,13 @@ body Disc {
 
   on draw_station(left: real, y: real, w: real) {
     s = station_held
-    station_art(s, logos[s.id] else 0, left + 20.0, y + 30.0, 48.0, panel(), l)
-    say_fit(s.name, left + 80.0, y + 34.0, 16.0, 3, 0.3, w - 100.0, high())
+    station_art(s, logos[s.id] else 0, left + 20.0, y + 30.0, 48.0, l.panel, l)
+    say_fit(s.name, left + 80.0, y + 34.0, 16.0, 3, 0.3, w - 100.0, l.high, l)
     t = s.about
     if t == "" {
       set t = about_station(s)
     }
-    say_fit(t, left + 80.0, y + 57.0, 13.0, 2, 0.4, w - 100.0, low())
+    say_fit(t, left + 80.0, y + 57.0, 13.0, 2, 0.4, w - 100.0, l.low, l)
     names = ["★ Add to favourites", "Open the station's website", "Copy the stream's link"]
     acts = ["held love", "held site", "held copy"]
     if loved(loved_stations, s.id) {
@@ -5933,21 +6587,21 @@ body Disc {
     }
     ry = y + 94.0
     for i in 0 to length(names) - 1 {
-      color = high()
+      color = l.high
       if acts[i] == "held remove" {
-        set color = red()
+        set color = l.red
       } else if acts[i] == "held site" and s.home == "" {
-        set color = faint(low(), 0.6)
+        set color = faint(l.low, 0.6)
       }
-      say(names[i], left + 20.0, ry + 13.0, 15.0, 2, 0.4, color)
+      say(names[i], left + 20.0, ry + 13.0, 15.0, 2, 0.4, color, l)
       add Zone { x = left, y = ry, w = w, h = 48.0, what = acts[i], n = 0 } to making
       set ry = ry + 48.0
     }
   }
 
   on draw_add(left: real, y: real, w: real) {
-    neon("ADD A STATION", left + 20.0, y + 26.0, 18.0, w, l.one)
-    say_fit("A stream's link, or a .pls or .m3u link from its website.", left + 20.0, y + 54.0, 12.0, 2, 0.3, w - 40.0, low())
+    neon("ADD A STATION", left + 20.0, y + 26.0, 18.0, w, l.one, l)
+    say_fit("A stream's link, or a .pls or .m3u link from its website.", left + 20.0, y + 54.0, 12.0, 2, 0.3, w - 40.0, l.low, l)
     keys_ = ["address of a station", "name of a station"]
     hints = ["https://… or http://…", "Name (optional)"]
     for i in 0 to 1 {
@@ -5955,8 +6609,8 @@ body Disc {
       input(typed_in[keys_[i]] else "", hints[i], typing == keys_[i], left + 20.0, fy, w - 40.0, time, l)
       add Zone { x = left + 20.0, y = fy, w = w - 40.0, h = 46.0, what = "type add", n = i } to making
     }
-    say_fit(trouble_, left + 20.0, y + 188.0, 12.0, 2, 0.3, w - 40.0, red())
-    for z in chip_zones(["SAVE & PLAY", "SAVE"], "add it", [1, 0], left + 20.0, y + 216.0, w - 40.0) {
+    say_fit(trouble_, left + 20.0, y + 188.0, 12.0, 2, 0.3, w - 40.0, l.red, l)
+    for z in chip_zones(["SAVE & PLAY", "SAVE"], "add it", [1, 0], left + 20.0, y + 216.0, w - 40.0, l) {
       add z to making
     }
     used = chips_at(["SAVE & PLAY", "SAVE"], 0, left + 20.0, y + 216.0, w - 40.0, l)
@@ -5966,7 +6620,7 @@ body Disc {
   }
 
   on draw_countries(left: real, y: real, w: real, h: real) {
-    say("COUNTRY", left + 20.0, y + 30.0, 14.0, 1, 3.0, l.one)
+    say("COUNTRY", left + 20.0, y + 30.0, 14.0, 1, 3.0, l.one, l)
     names = ["EVERYWHERE"]
     numbers = [-1]
     lit = 0
@@ -5983,7 +6637,7 @@ body Disc {
     cy = top + 8.0 - (scrolls["sheet"] else 0.0)
     tall = chips_at(names, lit, left + 20.0, cy, w - 40.0, l)
     canvas.everywhere()
-    for z in chip_zones(names, "choose country", numbers, left + 20.0, cy, w - 40.0) {
+    for z in chip_zones(names, "choose country", numbers, left + 20.0, cy, w - 40.0, l) {
       if z.y > top - 20.0 {
         add z to making
       }
@@ -5995,8 +6649,8 @@ body Disc {
 
   on draw_swap(w: real, h: real) {
     bottom = h - mini_room(length(queue) + pass_if(on_radio, 1))
-    icon("arrow_back", 16.0, 20.0, 24.0, high())
-    neon("SWAP", 52.0, 8.0, 22.0, w, l.one)
+    icon("arrow_back", 16.0, 20.0, 24.0, l.high)
+    neon("SWAP", 52.0, 8.0, 22.0, w, l.one, l)
     t = "send or receive a playlist"
     if swapping == "share" {
       set t = "sharing · {swap_list.title}"
@@ -6005,7 +6659,7 @@ body Disc {
     } else if swapping == "join" {
       set t = "joining · {room_.name}"
     }
-    say_fit(t, 52.0, 38.0, 11.0, 0, 0.5, w - 70.0, low())
+    say_fit(t, 52.0, 38.0, 11.0, 0, 0.5, w - 70.0, l.low, l)
     if swapping == "share" {
       send self.draw_share(w, bottom, h)
     } else if swapping == "review" or swapping == "moving" or swapping == "done" {
@@ -6038,14 +6692,14 @@ body Disc {
       add Zone { x = 16.0, y = y, w = room, h = 56.0, what = "scan", n = 0 } to making
       set y = y + 70.0
     }
-    for row in rows_of("Ask your friend to open a playlist and tap its share icon. You both need the same Wi-Fi, or you join their phone's hotspot. Lists of links work anywhere.", 13.0, 2, room - 10.0, 5) {
-      say(row, 16.0, y, 13.0, 2, 0.2, low())
+    for row in rows_of("Ask your friend to open a playlist and tap its share icon. You both need the same Wi-Fi, or you join their phone's hotspot. Lists of links work anywhere.", 13.0, 2, room - 10.0, 5, l) {
+      say(row, 16.0, y, 13.0, 2, 0.2, l.low, l)
       set y = y + 19.0
     }
     set y = y + 16.0
-    label("SHARING NEARBY", y)
-    aw = wide("LOOK AGAIN", 11.0, 1, 2.0)
-    say("LOOK AGAIN", w - 16.0 - aw, y, 11.0, 1, 2.0, l.one)
+    label("SHARING NEARBY", y, l)
+    aw = wide("LOOK AGAIN", 11.0, 1, 2.0, l)
+    say("LOOK AGAIN", w - 16.0 - aw, y, 11.0, 1, 2.0, l.one, l)
     add Zone {
       x = w - 28.0 - aw,
       y = y - 14.0,
@@ -6056,26 +6710,26 @@ body Disc {
     } to making
     set y = y + 24.0
     if length(rooms) == 0 {
-      say_fit("Nobody yet. Sharing has to be on over there.", 16.0, y, 13.0, 2, 0.2, room, low())
+      say_fit("Nobody yet. Sharing has to be on over there.", 16.0, y, 13.0, 2, 0.2, room, l.low, l)
       set y = y + 28.0
     }
     for i in 0 to length(rooms) - 1 {
       r = rooms[i]
-      glass(16.0, y, room, 52.0, 10.0, faint(l.one, 0.45), 0.0, faint(panel(), 0.8))
-      say_fit(r.name, 30.0, y + 9.0, 15.0, 3, 0.3, room - 130.0, high())
-      say_fit(r.address, 30.0, y + 30.0, 11.0, 0, 0.0, room - 130.0, low())
-      cw = wide("TYPE CODE", 12.0, 1, 1.0)
-      say("TYPE CODE", w - 30.0 - cw, y + 18.0, 12.0, 1, 1.0, l.one)
+      glass(16.0, y, room, 52.0, 10.0, faint(l.one, 0.45), 0.0, faint(l.panel, 0.8), l)
+      say_fit(r.name, 30.0, y + 9.0, 15.0, 3, 0.3, room - 130.0, l.high, l)
+      say_fit(r.address, 30.0, y + 30.0, 11.0, 0, 0.0, room - 130.0, l.low, l)
+      cw = wide("TYPE CODE", 12.0, 1, 1.0, l)
+      say("TYPE CODE", w - 30.0 - cw, y + 18.0, 12.0, 1, 1.0, l.one, l)
       add Zone { x = 16.0, y = y, w = room, h = 52.0, what = "enter room", n = i } to making
       set y = y + 60.0
       if room_.address == r.address and room_.code == "" {
         input(typed_in["swap code"] else "", "Code from the other screen", typing == "swap code", 16.0, y, room - 92.0, time, l)
         add Zone { x = 16.0, y = y, w = room - 92.0, h = 42.0, what = "type code", n = 0 } to making
-        chip("JOIN", w - 16.0 - chip_width("JOIN"), y + 6.0, true, l.one)
+        chip("JOIN", w - 16.0 - chip_width("JOIN", l), y + 6.0, true, l.one, l)
         add Zone {
-          x = w - 20.0 - chip_width("JOIN"),
+          x = w - 20.0 - chip_width("JOIN", l),
           y = y,
-          w = chip_width("JOIN") + 8.0,
+          w = chip_width("JOIN", l) + 8.0,
           h = 42.0,
           what = "use code",
           n = 0,
@@ -6084,48 +6738,48 @@ body Disc {
       }
     }
     set y = y + 12.0
-    label("SEND ONE OF YOURS", y)
+    label("SEND ONE OF YOURS", y, l)
     set y = y + 24.0
     if length(own) == 0 {
-      for row in rows_of("Make a playlist first: long-press any song and pick New playlist. Then it shows up here.", 13.0, 2, room - 10.0, 3) {
-        say(row, 16.0, y, 13.0, 2, 0.2, low())
+      for row in rows_of("Make a playlist first: long-press any song and pick New playlist. Then it shows up here.", 13.0, 2, room - 10.0, 3, l) {
+        say(row, 16.0, y, 13.0, 2, 0.2, l.low, l)
         set y = y + 19.0
       }
     }
     for i in 0 to length(own) - 1 {
-      glass(16.0, y, room, 52.0, 10.0, faint(l.one, 0.45), 0.0, faint(panel(), 0.8))
-      say_fit(own[i].title, 30.0, y + 9.0, 15.0, 3, 0.3, room - 80.0, high())
-      say(own[i].note, 30.0, y + 30.0, 11.0, 0, 0.0, low())
+      glass(16.0, y, room, 52.0, 10.0, faint(l.one, 0.45), 0.0, faint(l.panel, 0.8), l)
+      say_fit(own[i].title, 30.0, y + 9.0, 15.0, 3, 0.3, room - 80.0, l.high, l)
+      say(own[i].note, 30.0, y + 30.0, 11.0, 0, 0.0, l.low, l)
       icon("share", w - 54.0, y + 15.0, 22.0, l.one)
       add Zone { x = 16.0, y = y, w = room, h = 52.0, what = "share own", n = i } to making
       set y = y + 60.0
     }
     set y = y + 12.0
-    label("OR A LIST OF LINKS", y)
+    label("OR A LIST OF LINKS", y, l)
     set y = y + 22.0
-    chip("PASTE A LIST", 16.0, y, false, l.one)
+    chip("PASTE A LIST", 16.0, y, false, l.one, l)
     add Zone {
       x = 16.0,
       y = y - 6.0,
-      w = chip_width("PASTE A LIST"),
+      w = chip_width("PASTE A LIST", l),
       h = 42.0,
       what = "paste list",
       n = 0,
     } to making
     set y = y + 52.0
-    label("HOW SONGS ARE CHECKED", y)
+    label("HOW SONGS ARE CHECKED", y, l)
     set y = y + 24.0
     signs_ = ["HAVE", "MAYBE", "NEW"]
-    colors = [l.one, l.ink, high()]
+    colors = [l.one, l.ink, l.high]
     words = [
       "You already have it. It's left out.",
       "The same song, but another file. Yours is used, unless you tick it.",
       "Not in your library. Ticked for you.",
     ]
     for i in 0 to 2 {
-      sw = sign(signs_[i], 16.0, y + 1.0, colors[i])
-      for row in rows_of(words[i], 13.0, 2, room - 70.0, 2) {
-        say(row, 16.0 + max(sw, 56.0) + 8.0, y, 13.0, 2, 0.2, low())
+      sw = sign(signs_[i], 16.0, y + 1.0, colors[i], l)
+      for row in rows_of(words[i], 13.0, 2, room - 70.0, 2, l) {
+        say(row, 16.0 + max(sw, 56.0) + 8.0, y, 13.0, 2, 0.2, l.low, l)
         set y = y + 19.0
       }
       set y = y + 7.0
@@ -6140,18 +6794,18 @@ body Disc {
     side = min(w - 32.0, bottom - top - 90.0)
     x = (w - side) / 2.0
     y = top + 10.0
-    glass(x - 2.0, y - 2.0, side + 4.0, side + 4.0, 14.0, l.one, 18.0, void())
+    glass(x - 2.0, y - 2.0, side + 4.0, side + 4.0, 14.0, l.one, 18.0, l.void, l)
     canvas.only(x, y, side, side)
     seen_ = camera.picture()
     if seen_ != 0 {
       square(seen_, x, y, side, 1, l)
     }
     canvas.everywhere()
-    trim_corners(x, y, side, side, 14.0, void())
+    trim_corners(x, y, side, side, 14.0, l.void, l)
     // A line that goes up and down.
     ly = y + side * (0.5 + 0.42 * sin(time * 90.0))
     canvas.box(x + 20.0, ly, side - 40.0, 2.0, l.ink)
-    say_middle("Point it at the code on the other screen.", w / 2.0, y + side + 18.0, 13.0, 2, 0.3, high())
+    say_middle("Point it at the code on the other screen.", w / 2.0, y + side + 18.0, 13.0, 2, 0.3, l.high, l)
     send self.swap_edges(w, top, bottom, h, [] of Zone)
   }
 
@@ -6165,14 +6819,14 @@ body Disc {
       canvas.stroke(3.0, l.one)
     } else {
       if ends(swap_words, "tapped Deny.") {
-        say_middle("ACCESS DENIED", middle, y - 10.0, 18.0, 1, 4.0, red())
+        say_middle("ACCESS DENIED", middle, y - 10.0, 18.0, 1, 4.0, l.red, l)
       } else {
-        say_middle("NO SIGNAL", middle, y - 10.0, 18.0, 1, 4.0, red())
+        say_middle("NO SIGNAL", middle, y - 10.0, 18.0, 1, 4.0, l.red, l)
       }
     }
     set y = y + 46.0
-    for row in rows_of(swap_words, 15.0, 2, w - 64.0, 6) {
-      say_middle(row, middle, y, 15.0, 2, 0.2, high())
+    for row in rows_of(swap_words, 15.0, 2, w - 64.0, 6, l) {
+      say_middle(row, middle, y, 15.0, 2, 0.2, l.high, l)
       set y = y + 23.0
     }
     if swapping == "trouble" {
@@ -6180,17 +6834,17 @@ body Disc {
       if ends(swap_words, "tapped Deny.") {
         set help = ""
       }
-      for row in rows_of(help, 12.0, 2, w - 64.0, 5) {
-        say_middle(row, middle, y + 12.0, 12.0, 2, 0.2, low())
+      for row in rows_of(help, 12.0, 2, w - 64.0, 5, l) {
+        say_middle(row, middle, y + 12.0, 12.0, 2, 0.2, l.low, l)
         set y = y + 18.0
       }
       set y = y + 34.0
       t = "TRY AGAIN"
-      chip(t, middle - chip_width(t) / 2.0, y, false, l.one)
+      chip(t, middle - chip_width(t, l) / 2.0, y, false, l.one, l)
       add Zone {
-        x = middle - chip_width(t) / 2.0,
+        x = middle - chip_width(t, l) / 2.0,
         y = y - 6.0,
-        w = chip_width(t),
+        w = chip_width(t, l),
         h = 42.0,
         what = "share again",
         n = 0,
@@ -6208,16 +6862,16 @@ body Disc {
     if swap_near {
       set lit = 0
     }
-    for z in chip_zones(["NEARBY", "LINKS"], "share how", [0, 1], 16.0, y, w - 32.0) {
+    for z in chip_zones(["NEARBY", "LINKS"], "share how", [0, 1], 16.0, y, w - 32.0, l) {
       add z to making
     }
     used = chips_at(["NEARBY", "LINKS"], lit, 16.0, y, w - 32.0, l)
     t = ".M3U"
-    chip(t, w - 16.0 - chip_width(t), y, false, l.one)
+    chip(t, w - 16.0 - chip_width(t, l), y, false, l.one, l)
     add Zone {
-      x = w - 16.0 - chip_width(t),
+      x = w - 16.0 - chip_width(t, l),
       y = y - 6.0,
-      w = chip_width(t),
+      w = chip_width(t, l),
       h = 42.0,
       what = "share m3u",
       n = 0,
@@ -6227,7 +6881,7 @@ body Disc {
     words = ""
     tracks_ = [] of Track
     if length(swap_list.songs) == 0 {
-      empty_page("◌", "EMPTY ORBIT", "This playlist is empty, so there's nothing to share yet.", middle, y + 20.0, l.one)
+      empty_page("◌", "EMPTY ORBIT", "This playlist is empty, so there's nothing to share yet.", middle, y + 20.0, l.one, l)
       set y = y + 180.0
     } else if swap_near {
       if swap_code != "" and swap_at != "" {
@@ -6236,31 +6890,31 @@ body Disc {
       send self.show_qr(words, middle - side / 2.0, y, side, top, bottom)
       set y = y + side + 14.0
       if swap_code == "" {
-        say_middle("Opening the airlock…", middle, y, 14.0, 2, 0.2, low())
+        say_middle("Opening the airlock…", middle, y, 14.0, 2, 0.2, l.low, l)
       } else if swap_at == "" {
-        say_middle("Connect to Wi-Fi or turn on your hotspot first.", middle, y, 14.0, 2, 0.2, red())
+        say_middle("Connect to Wi-Fi or turn on your hotspot first.", middle, y, 14.0, 2, 0.2, l.red, l)
       } else {
-        say_middle(swap_code, middle, y, 26.0, 1, 4.0, l.one)
+        say_middle(swap_code, middle, y, 26.0, 1, 4.0, l.one, l)
       }
       set y = y + 40.0
       if callsign != "" {
-        say_middle("YOU ARE {upper(callsign)}", middle, y, 11.0, 0, 2.0, l.ink)
+        say_middle("YOU ARE {upper(callsign)}", middle, y, 11.0, 0, 2.0, l.ink, l)
       }
       set y = y + 24.0
-      for row in rows_of("On the other device: SWAP, then scan this, or tap the name it finds and type the code. You both need the same Wi-Fi, or they join your hotspot. Keep this page open until it's done.", 13.0, 2, w - 56.0, 6) {
-        say_middle(row, middle, y, 13.0, 2, 0.2, low())
+      for row in rows_of("On the other device: SWAP, then scan this, or tap the name it finds and type the code. You both need the same Wi-Fi, or they join your hotspot. Keep this page open until it's done.", 13.0, 2, w - 56.0, 6, l) {
+        say_middle(row, middle, y, 13.0, 2, 0.2, l.low, l)
         set y = y + 19.0
       }
       set y = y + 14.0
       set t = "WAITING FOR SOMEONE…"
-      color = low()
+      color = l.low
       if swap_guests == 0 and swap_sent > 0 {
         set t = "{swap_sent} SENT · WAITING FOR SOMEONE…"
       } else if swap_guests > 0 {
         set t = "{swap_guests} CONNECTED · {swap_sent} SENT"
         set color = l.ink
       }
-      say_middle(t, middle, y, 12.0, 1, 2.0, color)
+      say_middle(t, middle, y, 12.0, 1, 2.0, color, l)
       set y = y + 30.0
     } else {
       set tracks_ = tracks_of(songs, swap_list.songs, origins)
@@ -6270,11 +6924,11 @@ body Disc {
           set linked = linked + 1
         }
       }
-      say_middle("{linked} of {length(tracks_)} have a link.", middle, y, 15.0, 3, 0.2, high())
+      say_middle("{linked} of {length(tracks_)} have a link.", middle, y, 15.0, 3, 0.2, l.high, l)
       set y = y + 24.0
       if linked < length(tracks_) {
-        for row in rows_of("Only songs from Uplink in this app have one. NEARBY sends all of them.", 12.0, 2, w - 56.0, 3) {
-          say_middle(row, middle, y, 12.0, 2, 0.2, low())
+        for row in rows_of("Only songs from Uplink in this app have one. NEARBY sends all of them.", 12.0, 2, w - 56.0, 3, l) {
+          say_middle(row, middle, y, 12.0, 2, 0.2, l.low, l)
           set y = y + 18.0
         }
       }
@@ -6287,14 +6941,14 @@ body Disc {
         if length(words) <= 900 {
           send self.show_qr(words, middle - side / 2.0, y, side, top, bottom)
           set y = y + side + 14.0
-          say_middle("Or scan this. No shared Wi-Fi needed.", middle, y, 12.0, 2, 0.2, low())
+          say_middle("Or scan this. No shared Wi-Fi needed.", middle, y, 12.0, 2, 0.2, l.low, l)
         } else {
-          say_middle("Too many links for a QR code.", middle, y, 12.0, 2, 0.2, low())
+          say_middle("Too many links for a QR code.", middle, y, 12.0, 2, 0.2, l.low, l)
         }
         set y = y + 26.0
       }
     }
-    say_middle("Only share music you have the rights to share.", middle, y, 11.0, 2, 0.2, low())
+    say_middle("Only share music you have the rights to share.", middle, y, 11.0, 2, 0.2, l.low, l)
     set y = y + 26.0
     set limits["swap"] = max(0.0, y + (scrolls["swap"] else 0.0) - bottom)
     set scrolls["swap"] = min(scrolls["swap"] else 0.0, limits["swap"])
@@ -6354,7 +7008,7 @@ body Disc {
       }
     }
     canvas.only(0.0, top, canvas.width(), bottom - top)
-    glass(x - 8.0, y - 8.0, side + 16.0, side + 16.0, 14.0, l.one, 18.0, panel())
+    glass(x - 8.0, y - 8.0, side + 16.0, side + 16.0, 14.0, l.one, 18.0, l.panel, l)
     if qr != 0 {
       canvas.picture(qr, x, y, side, side)
     } else {
@@ -6374,10 +7028,10 @@ body Disc {
     wide_ = min(w - 40.0, 380.0)
     x = (w - wide_) / 2.0
     y = h * 0.3
-    glass(x, y, wide_, 190.0, 14.0, l.one, 20.0, panel())
-    say_middle("SOMEONE WANTS TO CONNECT", w / 2.0, y + 20.0, 13.0, 1, 2.0, l.one)
-    say_middle(fit(swap_asking[0].who, 24.0, 4, 0.3, wide_ - 40.0), w / 2.0, y + 50.0, 24.0, 4, 0.3, high())
-    say_middle("Only allow it if that's your friend's name.", w / 2.0, y + 92.0, 12.0, 2, 0.2, low())
+    glass(x, y, wide_, 190.0, 14.0, l.one, 20.0, l.panel, l)
+    say_middle("SOMEONE WANTS TO CONNECT", w / 2.0, y + 20.0, 13.0, 1, 2.0, l.one, l)
+    say_middle(fit(swap_asking[0].who, 24.0, 4, 0.3, wide_ - 40.0, l), w / 2.0, y + 50.0, 24.0, 4, 0.3, l.high, l)
+    say_middle("Only allow it if that's your friend's name.", w / 2.0, y + 92.0, 12.0, 2, 0.2, l.low, l)
     chip_middle("DENY", w / 2.0 - 70.0, y + 136.0, false, l)
     chip_middle("ALLOW", w / 2.0 + 70.0, y + 136.0, true, l)
   }
@@ -6402,11 +7056,11 @@ body Disc {
       }
     }
     x = 16.0
-    used = sign("{counts[0]} NEW", x, 70.0, high())
+    used = sign("{counts[0]} NEW", x, 70.0, l.high, l)
     set x = x + used + 8.0
-    set used = sign("{counts[1]} MAYBE", x, 70.0, l.ink)
+    set used = sign("{counts[1]} MAYBE", x, 70.0, l.ink, l)
     set x = x + used + 8.0
-    set used = sign("{counts[2]} HAVE", x, 70.0, l.one)
+    set used = sign("{counts[2]} HAVE", x, 70.0, l.one, l)
     y = 98.0
     reviewing = swapping == "review"
     if reviewing {
@@ -6418,7 +7072,7 @@ body Disc {
         add Zone { x = 16.0, y = y, w = w - 32.0, h = 42.0, what = "type swap name", n = 0 } to head
         set y = y + 52.0
       }
-      for z in chip_zones(["SELECT NEW", "NONE"], "pick new", [0, 1], 16.0, y, w - 32.0) {
+      for z in chip_zones(["SELECT NEW", "NONE"], "pick new", [0, 1], 16.0, y, w - 32.0, l) {
         what = "pick new"
         if z.n == 1 {
           set what = "pick none"
@@ -6427,8 +7081,8 @@ body Disc {
       }
       set y = y + chips_at(["SELECT NEW", "NONE"], -1, 16.0, y, w - 32.0, l) + 4.0
     } else {
-      for row in rows_of(swap_words, 13.0, 2, w - 40.0, 3) {
-        say(row, 16.0, y, 13.0, 2, 0.2, l.one)
+      for row in rows_of(swap_words, 13.0, 2, w - 40.0, 3, l) {
+        say(row, 16.0, y, 13.0, 2, 0.2, l.one, l)
         set y = y + 19.0
       }
       set y = y + 8.0
@@ -6459,7 +7113,7 @@ body Disc {
       set t = "STOP"
       set how = "line"
       set what = "stop swap"
-      set color = red()
+      set color = l.red
     } else if not swap_near {
       set t = "OPEN UPLINK ▶"
       set n = 1
@@ -6474,7 +7128,7 @@ body Disc {
       if ry + 52.0 > y and ry < until {
         i = items[k]
         mark = "…"
-        color_ = low()
+        color_ = l.low
         if i.match == "have" {
           set mark = "✓"
           set color_ = l.one
@@ -6489,7 +7143,7 @@ body Disc {
             set color_ = l.one
           } else if i.state == "failed" {
             set mark = "✕"
-            set color_ = red()
+            set color_ = l.red
           } else if i.state == "coming" {
             set mark = "{round(i.done * 100.0)}%"
             set color_ = l.ink
@@ -6498,16 +7152,16 @@ body Disc {
         if reviewing and i.match != "have" {
           tick_box(ry - 6.0, i.picked, l)
         } else {
-          say_middle(mark, 26.0, ry + 17.0, 13.0, 1, 0.0, color_)
+          say_middle(mark, 26.0, ry + 17.0, 13.0, 1, 0.0, color_, l)
         }
         size_ = ""
         if i.track.size > 0 {
           set size_ = megabytes(i.track.size)
         }
-        sw = wide(size_, 11.0, 0, 0.0)
-        say(size_, w - 16.0 - sw, ry + 19.0, 11.0, 0, 0.0, low())
+        sw = wide(size_, 11.0, 0, 0.0, l)
+        say(size_, w - 16.0 - sw, ry + 19.0, 11.0, 0, 0.0, l.low, l)
         note = i.track.artist
-        set color_ = low()
+        set color_ = l.low
         if i.match == "have" {
           set note = "already in your library"
           set color_ = l.one
@@ -6519,8 +7173,8 @@ body Disc {
             set note = "you have: {songs[m].title} — {songs[m].artist}"
           }
         }
-        say_fit(i.track.title, 52.0, ry + 7.0, 14.0, 3, 0.3, w - 84.0 - sw, high())
-        say_fit(note, 52.0, ry + 28.0, 12.0, 2, 0.3, w - 84.0 - sw, color_)
+        say_fit(i.track.title, 52.0, ry + 7.0, 14.0, 3, 0.3, w - 84.0 - sw, l.high, l)
+        say_fit(note, 52.0, ry + 28.0, 12.0, 2, 0.3, w - 84.0 - sw, color_, l)
         if i.state == "coming" {
           canvas.box(52.0, ry + 47.0, w - 84.0 - sw, 2.0, faint(l.one, 0.15))
           canvas.box(52.0, ry + 47.0, (w - 84.0 - sw) * i.done, 2.0, l.one)
@@ -6558,14 +7212,6 @@ body Disc {
         }
       }
       set tall = min(tall, need)
-    } else if sheet == "settings" {
-      set tall = 504.0
-      if length(hidden_folders) > 0 {
-        set tall = 548.0
-      }
-      if closed_why != "" {
-        set tall = tall + 44.0
-      }
     } else if sheet == "match" {
       set tall = min(h - 60.0, 620.0)
     } else if sheet == "station" {
@@ -6588,8 +7234,8 @@ body Disc {
     left = (w - wide_) / 2.0
     canvas.box(0.0, 0.0, w, h, faint(canvas.color(0, 0, 0), 0.55 * lift))
     y = h - tall * lift
-    canvas.round_box(left, y, wide_, tall + 28.0, 28.0, panel())
-    canvas.round_box(w / 2.0 - 16.0, y + 12.0, 32.0, 4.0, 2.0, faint(low(), 0.7))
+    canvas.round_box(left, y, wide_, tall + 28.0, 28.0, l.panel)
+    canvas.round_box(w / 2.0 - 16.0, y + 12.0, 32.0, 4.0, 2.0, faint(l.low, 0.7))
     add Zone { x = 0.0, y = 0.0, w = w, h = h, what = "shade", n = 0 } to making
     add Zone { x = left, y = y, w = wide_, h = tall, what = "", n = 0 } to making
     if sheet == "queue" {
@@ -6615,19 +7261,19 @@ body Disc {
     if rotating {
       set title = "QUEUE // ∞ RANDOM ROTATION"
     }
-    say(title, left + 16.0, y + 28.0, 14.0, 1, 3.0, l.one)
+    say(title, left + 16.0, y + 28.0, 14.0, 1, 3.0, l.one, l)
     ty = y + 54.0
     if rotating and length(queue) > 0 {
-      say("{at} PLAYED", left + 16.0, ty, 11.0, 0, 2.0, low())
+      say("{at} PLAYED", left + 16.0, ty, 11.0, 0, 2.0, l.low, l)
       ahead = "{length(queue) - at - 1} AHEAD"
-      say(ahead, left + w - 16.0 - wide(ahead, 11.0, 0, 2.0), ty, 11.0, 0, 2.0, l.one)
+      say(ahead, left + w - 16.0 - wide(ahead, 11.0, 0, 2.0, l), ty, 11.0, 0, 2.0, l.one, l)
       one = (w - 32.0) / to_real(length(queue))
       canvas.round_box(left + 16.0, ty + 20.0, w - 32.0, 6.0, 3.0, faint(l.one, 0.35))
-      canvas.box(left + 16.0, ty + 20.0, one * to_real(at), 6.0, between(panel(), low(), 0.5))
+      canvas.box(left + 16.0, ty + 20.0, one * to_real(at), 6.0, between(l.panel, l.low, 0.5))
       canvas.box(left + 16.0 + one * to_real(at), ty + 20.0, max(2.0, one), 6.0, l.one)
       set ty = ty + 34.0
     }
-    say_fit("Use the arrows to reorder, ✕ to remove.", left + 16.0, ty, 12.0, 2, 0.4, w - 32.0, low())
+    say_fit("Use the arrows to reorder, ✕ to remove.", left + 16.0, ty, 12.0, 2, 0.4, w - 32.0, l.low, l)
     top = ty + 24.0
     canvas.only(left, top, w, h - top)
     first = top - (scrolls["sheet"] else 0.0)
@@ -6643,27 +7289,27 @@ body Disc {
       if i == at {
         canvas.box(left, ry, w, 64.0, faint(l.one, 0.08))
       }
-      show_art(arts["s{s.art}"] else 0, left + 16.0, ry + 8.0, 48.0, 8.0, panel())
-      color = high()
+      show_art(arts["s{s.art}"] else 0, left + 16.0, ry + 8.0, 48.0, 8.0, l.panel, l)
+      color = l.high
       if i == at {
         set color = l.one
-        canvas.box(left + 16.0, ry + 8.0, 48.0, 48.0, faint(void(), 0.55))
-        bars(left + 31.0, ry + 23.0, 18.0, time, music.playing(), l.one)
+        canvas.box(left + 16.0, ry + 8.0, 48.0, 48.0, faint(l.void, 0.55))
+        bars(left + 31.0, ry + 23.0, 18.0, time, music.playing(), l.one, l)
       }
-      say_fit(s.title, left + 76.0, ry + 11.0, 15.0, 3, 0.3, w - 200.0, color)
-      say_fit(s.artist, left + 76.0, ry + 34.0, 13.0, 2, 0.4, w - 200.0, low())
+      say_fit(s.title, left + 76.0, ry + 11.0, 15.0, 3, 0.3, w - 200.0, color, l)
+      say_fit(s.artist, left + 76.0, ry + 34.0, 13.0, 2, 0.4, w - 200.0, l.low, l)
       add Zone { x = left, y = ry, w = w - 118.0, h = 64.0, what = "queue song", n = i } to rows
       x = left + w - 44.0
       if i != at {
-        icon("close", x + 6.0, ry + 20.0, 24.0, low())
+        icon("close", x + 6.0, ry + 20.0, 24.0, l.low)
         add Zone { x = x, y = ry, w = 40.0, h = 64.0, what = "queue remove", n = i } to rows
       }
       if i < length(queue) - 1 {
-        icon("keyboard_arrow_down", x - 30.0, ry + 20.0, 24.0, low())
+        icon("keyboard_arrow_down", x - 30.0, ry + 20.0, 24.0, l.low)
         add Zone { x = x - 36.0, y = ry, w = 36.0, h = 64.0, what = "queue down", n = i } to rows
       }
       if i > 0 {
-        icon("keyboard_arrow_up", x - 66.0, ry + 20.0, 24.0, low())
+        icon("keyboard_arrow_up", x - 66.0, ry + 20.0, 24.0, l.low)
         add Zone { x = x - 72.0, y = ry, w = 36.0, h = 64.0, what = "queue up", n = i } to rows
       }
     }
@@ -6697,9 +7343,9 @@ body Disc {
       set top = y + 90.0
       s = songs[sheet_song]
       send self.want(sheet_song, false)
-      show_art(arts["s{s.art}"] else 0, left + 20.0, y + 30.0, 48.0, 8.0, panel())
-      say_fit(s.title, left + 80.0, y + 34.0, 16.0, 3, 0.3, w - 100.0, high())
-      say_fit(s.artist, left + 80.0, y + 57.0, 13.0, 2, 0.4, w - 100.0, low())
+      show_art(arts["s{s.art}"] else 0, left + 20.0, y + 30.0, 48.0, 8.0, l.panel, l)
+      say_fit(s.title, left + 80.0, y + 34.0, 16.0, 3, 0.3, w - 100.0, l.high, l)
+      say_fit(s.artist, left + 80.0, y + 57.0, 13.0, 2, 0.4, w - 100.0, l.low, l)
       heart = "♥ Add to Favourites"
       if has(hearted, s.key) {
         set heart = "♥ Remove from Favourites"
@@ -6711,11 +7357,11 @@ body Disc {
       set names = [heart, "Play next", "Add to queue", pin]
       set acts = ["menu heart", "menu next", "menu last", "menu pin"]
     } else if sheet == "many" {
-      say("{length(chosen)} SELECTED", left + 20.0, y + 30.0, 14.0, 1, 3.0, l.one)
+      say("{length(chosen)} SELECTED", left + 20.0, y + 30.0, 14.0, 1, 3.0, l.one, l)
       set names = ["Play these", "Shuffle these", "Add to queue", "♥ Add to Favourites"]
       set acts = ["many play", "many mix", "many queue", "many heart"]
     } else {
-      say("HIDDEN FOLDERS", left + 20.0, y + 30.0, 14.0, 1, 3.0, l.one)
+      say("HIDDEN FOLDERS", left + 20.0, y + 30.0, 14.0, 1, 3.0, l.one, l)
       for i in 0 to length(hidden_folders) - 1 {
         bits = split(hidden_folders[i], "/")
         add bits[length(bits) - 1] to names
@@ -6765,20 +7411,20 @@ body Disc {
     ry = top - (scrolls["sheet"] else 0.0)
     for i in 0 to length(names) - 1 {
       if acts[i] == "" {
-        say(names[i], left + 20.0, ry + 18.0, 11.0, 1, 2.0, low())
+        say(names[i], left + 20.0, ry + 18.0, 11.0, 1, 2.0, l.low, l)
         set ry = ry + 40.0
         skip
       }
       if ry + 48.0 > top and ry < h {
-        color = high()
+        color = l.high
         if acts[i] == "take out" or acts[i] == "menu delete" {
-          set color = red()
+          set color = l.red
         } else if acts[i] == "put new" {
           set color = l.one
         }
-        note_wide = wide(notes[i], 12.0, 0, 0.0)
-        say_fit(names[i], left + 20.0, ry + 13.0, 15.0, 2, 0.4, w - 60.0 - note_wide, color)
-        say(notes[i], left + w - 20.0 - note_wide, ry + 15.0, 12.0, 0, 0.0, low())
+        note_wide = wide(notes[i], 12.0, 0, 0.0, l)
+        say_fit(names[i], left + 20.0, ry + 13.0, 15.0, 2, 0.4, w - 60.0 - note_wide, color, l)
+        say(notes[i], left + w - 20.0 - note_wide, ry + 15.0, 12.0, 0, 0.0, l.low, l)
         up = max(0.0, top - ry)
         add Zone {
           x = left,
@@ -6800,8 +7446,8 @@ body Disc {
 
   // Finding lyrics by hand: fix the words, and pick the right ones.
   on draw_match(left: real, y: real, w: real, h: real) {
-    neon("MANUAL MATCH", left + 20.0, y + 26.0, 18.0, w, l.one)
-    say_fit("Fix the words if they're off, then pick the right one.", left + 20.0, y + 54.0, 12.0, 2, 0.3, w - 40.0, low())
+    neon("MANUAL MATCH", left + 20.0, y + 26.0, 18.0, w, l.one, l)
+    say_fit("Fix the words if they're off, then pick the right one.", left + 20.0, y + 54.0, 12.0, 2, 0.3, w - 40.0, l.low, l)
     fields = [want_title, want_artist]
     hints = ["Song title", "Artist (optional)"]
     kinds = ["title", "artist"]
@@ -6811,17 +7457,17 @@ body Disc {
       if typing == kinds[i] {
         set color = l.one
       }
-      glass(left + 20.0, fy, w - 40.0, 42.0, 8.0, color, 0.0, void())
+      glass(left + 20.0, fy, w - 40.0, 42.0, 8.0, color, 0.0, l.void, l)
       t = fields[i]
-      while wide(t, 14.0, 0, 0.0) > w - 74.0 and length(t) > 1 {
+      while wide(t, 14.0, 0, 0.0, l) > w - 74.0 and length(t) > 1 {
         set t = part(t, 1, length(t))
       }
       if fields[i] == "" {
-        say(hints[i], left + 34.0, fy + 11.0, 14.0, 0, 0.0, low())
+        say(hints[i], left + 34.0, fy + 11.0, 14.0, 0, 0.0, l.low, l)
       }
-      say(t, left + 32.0, fy + 11.0, 14.0, 0, 0.0, high())
+      say(t, left + 32.0, fy + 11.0, 14.0, 0, 0.0, l.high, l)
       if typing == kinds[i] and time * 1.6 - to_real(floor(time * 1.6)) < 0.6 {
-        canvas.box(left + 33.0 + wide(t, 14.0, 0, 0.0), fy + 11.0, 2.0, 20.0, l.one)
+        canvas.box(left + 33.0 + wide(t, 14.0, 0, 0.0, l), fy + 11.0, 2.0, 20.0, l.one)
       }
       add Zone { x = left + 20.0, y = fy, w = w - 40.0, h = 46.0, what = "type", n = i } to making
     }
@@ -6829,12 +7475,12 @@ body Disc {
     if hunting {
       set words = "SEARCHING…"
     }
-    chip(words, left + 20.0, y + 182.0, hunting, l.one)
+    chip(words, left + 20.0, y + 182.0, hunting, l.one, l)
     if not hunting {
       add Zone {
         x = left + 20.0,
         y = y + 176.0,
-        w = chip_width(words),
+        w = chip_width(words, l),
         h = 42.0,
         what = "hunt",
         n = 0,
@@ -6842,7 +7488,7 @@ body Disc {
     }
     top = y + 224.0
     if not hunting and length(hits) == 0 {
-      say_fit("Nothing found. Try fewer words, or just the title.", left + 20.0, top + 8.0, 13.0, 2, 0.3, w - 40.0, low())
+      say_fit("Nothing found. Try fewer words, or just the title.", left + 20.0, top + 8.0, 13.0, 2, 0.3, w - 40.0, l.low, l)
     }
     mine = 0.0
     if at >= 0 and at < length(queue) {
@@ -6853,23 +7499,23 @@ body Disc {
     for i in 0 to length(hits) - 1 {
       if ry + 58.0 > top and ry < h {
         hit = hits[i]
-        say_fit(hit.title, left + 20.0, ry + 8.0, 15.0, 3, 0.3, w - 130.0, high())
-        say_fit("{hit.artist} · {hit.source}", left + 20.0, ry + 31.0, 12.0, 2, 0.3, w - 130.0, low())
+        say_fit(hit.title, left + 20.0, ry + 8.0, 15.0, 3, 0.3, w - 130.0, l.high, l)
+        say_fit("{hit.artist} · {hit.source}", left + 20.0, ry + 31.0, 12.0, 2, 0.3, w - 130.0, l.low, l)
         kind = "PLAIN"
-        color = low()
+        color = l.low
         if hit.timed {
           set kind = "SYNCED"
           set color = l.one
         }
-        say(kind, left + w - 20.0 - wide(kind, 11.0, 1, 1.0), ry + 11.0, 11.0, 1, 1.0, color)
+        say(kind, left + w - 20.0 - wide(kind, 11.0, 1, 1.0, l), ry + 11.0, 11.0, 1, 1.0, color, l)
         if hit.seconds > 0 {
           // Its length in the color of a match, if it's the same as ours.
-          set color = low()
+          set color = l.low
           if abs(to_real(hit.seconds) - mine) <= 3.0 {
             set color = l.ink
           }
           t = clock_text(to_real(hit.seconds))
-          say(t, left + w - 20.0 - wide(t, 12.0, 0, 0.0), ry + 32.0, 12.0, 0, 0.0, color)
+          say(t, left + w - 20.0 - wide(t, 12.0, 0, 0.0, l), ry + 32.0, 12.0, 0, 0.0, color, l)
         }
         up = max(0.0, top - ry)
         add Zone { x = left, y = ry + up, w = w, h = 58.0 - up, what = "hit", n = i } to making
@@ -6889,7 +7535,7 @@ body Disc {
     wide_ = min(w - 48.0, 420.0)
     x = (w - wide_) / 2.0
     y = max(20.0, h * 0.3 - 60.0)
-    glass(x, y, wide_, 176.0, 14.0, l.one, 20.0, panel())
+    glass(x, y, wide_, 176.0, 14.0, l.one, 20.0, l.panel, l)
     add Zone { x = x, y = y, w = wide_, h = 176.0, what = "", n = 0 } to making
     title = "NEW PLAYLIST"
     yes = "CREATE"
@@ -6903,16 +7549,16 @@ body Disc {
       set title = "SAVE THIS SOUND"
       set yes = "SAVE"
     }
-    neon(title, x + 20.0, y + 18.0, 18.0, wide_ - 40.0, l.one)
+    neon(title, x + 20.0, y + 18.0, 18.0, wide_ - 40.0, l.one, l)
     if ask_ == "drop" {
-      rows = rows_of("Delete \"{group.title}\"? The tracks stay in your library.", 14.0, 2, wide_ - 40.0, 3)
+      rows = rows_of("Delete \"{group.title}\"? The tracks stay in your library.", 14.0, 2, wide_ - 40.0, 3, l)
       for i in 0 to length(rows) - 1 {
-        say(rows[i], x + 20.0, y + 60.0 + to_real(i) * 20.0, 14.0, 2, 0.2, high())
+        say(rows[i], x + 20.0, y + 60.0 + to_real(i) * 20.0, 14.0, 2, 0.2, l.high, l)
       }
     } else {
-      glass(x + 20.0, y + 60.0, wide_ - 40.0, 42.0, 8.0, l.one, 0.0, void())
+      glass(x + 20.0, y + 60.0, wide_ - 40.0, 42.0, 8.0, l.one, 0.0, l.void, l)
       t = entry
-      while wide(t, 14.0, 0, 0.0) > wide_ - 74.0 and length(t) > 1 {
+      while wide(t, 14.0, 0, 0.0, l) > wide_ - 74.0 and length(t) > 1 {
         set t = part(t, 1, length(t))
       }
       if entry == "" {
@@ -6920,19 +7566,19 @@ body Disc {
         if ask_ == "sound" {
           set hint = "My sound"
         }
-        say(hint, x + 34.0, y + 71.0, 14.0, 0, 0.0, low())
+        say(hint, x + 34.0, y + 71.0, 14.0, 0, 0.0, l.low, l)
       }
-      say(t, x + 32.0, y + 71.0, 14.0, 0, 0.0, high())
+      say(t, x + 32.0, y + 71.0, 14.0, 0, 0.0, l.high, l)
       if time * 1.6 - to_real(floor(time * 1.6)) < 0.6 {
-        canvas.box(x + 33.0 + wide(t, 14.0, 0, 0.0), y + 71.0, 2.0, 20.0, l.one)
+        canvas.box(x + 33.0 + wide(t, 14.0, 0, 0.0, l), y + 71.0, 2.0, 20.0, l.one)
       }
     }
     color = l.one
     if ask_ == "drop" {
-      set color = red()
+      set color = l.red
     }
-    far = x + wide_ - 24.0 - wide(yes, 14.0, 1, 2.0)
-    say(yes, far, y + 132.0, 14.0, 1, 2.0, color)
+    far = x + wide_ - 24.0 - wide(yes, 14.0, 1, 2.0, l)
+    say(yes, far, y + 132.0, 14.0, 1, 2.0, color, l)
     add Zone {
       x = far - 14.0,
       y = y + 118.0,
@@ -6941,8 +7587,8 @@ body Disc {
       what = "yes",
       n = 0,
     } to making
-    near_ = far - 34.0 - wide("CANCEL", 14.0, 0, 2.0)
-    say("CANCEL", near_, y + 132.0, 14.0, 0, 2.0, low())
+    near_ = far - 34.0 - wide("CANCEL", 14.0, 0, 2.0, l)
+    say("CANCEL", near_, y + 132.0, 14.0, 0, 2.0, l.low, l)
     add Zone {
       x = near_ - 14.0,
       y = y + 118.0,
@@ -6996,118 +7642,38 @@ body Disc {
       add 0 to numbers
     } else if sheet == "delete" {
       set title = "DELETE FILE"
-      set note = fit("\"{songs[sheet_song].title}\" goes to the trash.", 12.0, 2, 0.4, w - 40.0)
+      set note = fit("\"{songs[sheet_song].title}\" goes to the trash.", 12.0, 2, 0.4, w - 40.0, l)
       add "DELETE" to names
       add "delete" to acts
       add 0 to numbers
       add "CANCEL" to names
       add "shade" to acts
       add 0 to numbers
-    } else {
-      set title = "COLORS"
-      set note = ""
-      looks = all_looks()
-      set lit = settings.look
-      for i in 0 to length(looks) - 1 {
-        add looks[i].name to names
-        add "look" to acts
-        add i to numbers
-      }
     }
-    say(title, x, y + 30.0, 14.0, 1, 3.0, l.one)
-    looks = all_looks()
+    say(title, x, y + 30.0, 14.0, 1, 3.0, l.one, l)
     for i in 0 to length(names) - 1 {
-      wide_ = chip_width(names[i])
+      wide_ = chip_width(names[i], l)
       color = l.one
       if sheet == "delete" and i == 0 {
-        set color = red()
-      }
-      if acts[i] == "look" {
-        set color = looks[i].one
-        set wide_ = wide_ + 20.0
+        set color = l.red
       }
       if x + wide_ > left + w - 16.0 {
         set x = left + 20.0
         set cy = cy + 38.0
       }
-      if acts[i] == "look" {
-        cut(x + 0.5, cy + 0.5, wide_ - 1.0, 29.0, 8.0)
-        if i == lit {
-          canvas.fill(faint(color, 0.25))
-        }
-        canvas.stroke(1.0, color)
-        canvas.circle(x + 18.0, cy + 15.0, 7.0, canvas.linear(x + 11.0, cy + 8.0, x + 25.0, cy + 22.0, [looks[i].one, looks[i].two]))
-        say(names[i], x + 32.0, cy + 7.0, 12.0, 1, 2.0, high())
-      } else {
-        chip(names[i], x, cy, i == lit, color)
-      }
+      chip(names[i], x, cy, i == lit, color, l)
       add Zone { x = x, y = cy - 4.0, w = wide_, h = 38.0, what = acts[i], n = numbers[i] } to making
       set x = x + wide_ + 8.0
     }
-    say_fit(note, left + 20.0, cy + 46.0, 12.0, 2, 0.4, w - 40.0, low())
-    if sheet == "settings" {
-      say("EXTRAS", left + 20.0, cy + 50.0, 14.0, 1, 3.0, l.one)
-      set cy = cy + 38.0
-      chip("REAL SOUND BARS", left + 20.0, cy + 44.0, more_.bars, l.one)
-      add Zone {
-        x = left + 20.0,
-        y = cy + 40.0,
-        w = chip_width("REAL SOUND BARS"),
-        h = 38.0,
-        what = "bars",
-        n = 0,
-      } to making
-      two = left + 28.0 + chip_width("REAL SOUND BARS")
-      chip("AUTO LYRICS", two, cy + 44.0, more_.lyrics, l.one)
-      add Zone {
-        x = two,
-        y = cy + 40.0,
-        w = chip_width("AUTO LYRICS"),
-        h = 38.0,
-        what = "auto lyrics",
-        n = 0,
-      } to making
-      set cy = cy + 44.0
-      chip("FX RACK", left + 20.0, cy + 44.0, rack.on_, l.one)
-      add Zone {
-        x = left + 20.0,
-        y = cy + 40.0,
-        w = chip_width("FX RACK"),
-        h = 38.0,
-        what = "fx",
-        n = 0,
-      } to making
-      set cy = cy + 44.0
-      if length(hidden_folders) > 0 {
-        t = "HIDDEN FOLDERS: {length(hidden_folders)}"
-        chip(t, left + 20.0, cy + 44.0, false, l.one)
-        add Zone {
-          x = left + 20.0,
-          y = cy + 40.0,
-          w = chip_width(t),
-          h = 38.0,
-          what = "hidden",
-          n = 0,
-        } to making
-        set cy = cy + 44.0
-      }
-      if closed_why != "" {
-        t = "COPY WHY IT CLOSED"
-        chip(t, left + 20.0, cy + 44.0, false, l.two)
-        add Zone {
-          x = left + 20.0,
-          y = cy + 40.0,
-          w = chip_width(t),
-          h = 38.0,
-          what = "closed",
-          n = 0,
-        } to making
-        set cy = cy + 44.0
-      }
-      say("STELLAR DISC S {trim(files.packed("version.txt") else "")}", left + 20.0, cy + 52.0, 11.0, 0, 2.0, low())
-      say_fit("Made in Perigree. Stellar Disc goes on as it is.", left + 20.0, cy + 72.0, 12.0, 2, 0.4, w - 40.0, low())
-    }
+    say_fit(note, left + 20.0, cy + 46.0, 12.0, 2, 0.4, w - 40.0, l.low, l)
   }
+}
+
+fn account_words(signed_in: truth) -> text {
+  if signed_in {
+    return "✓ SIGNED IN · SIGN OUT"
+  }
+  return "SIGN IN TO YOUTUBE"
 }
 
 fn loved(all: list of Station, id: text) -> truth {
@@ -7256,42 +7822,42 @@ fn input(words: text, hint: text, on_: truth, x: real, y: real, w: real, time: r
   if on_ {
     set color = l.one
   }
-  glass(x, y, w, 42.0, 8.0, color, 0.0, void())
+  glass(x, y, w, 42.0, 8.0, color, 0.0, l.void, l)
   t = words
-  while wide(t, 14.0, 0, 0.0) > w - 34.0 and length(t) > 1 {
+  while wide(t, 14.0, 0, 0.0, l) > w - 34.0 and length(t) > 1 {
     set t = part(t, 1, length(t))
   }
   if words == "" {
-    say_fit(hint, x + 14.0, y + 11.0, 14.0, 0, 0.0, w - 28.0, low())
+    say_fit(hint, x + 14.0, y + 11.0, 14.0, 0, 0.0, w - 28.0, l.low, l)
   }
-  say(t, x + 12.0, y + 11.0, 14.0, 0, 0.0, high())
+  say(t, x + 12.0, y + 11.0, 14.0, 0, 0.0, l.high, l)
   if on_ and time * 1.6 - to_real(floor(time * 1.6)) < 0.6 {
-    canvas.box(x + 13.0 + wide(t, 14.0, 0, 0.0), y + 11.0, 2.0, 20.0, l.one)
+    canvas.box(x + 13.0 + wide(t, 14.0, 0, 0.0, l), y + 11.0, 2.0, 20.0, l.one)
   }
 }
 
 // A large button. It can be filled, empty, or not usable.
 fn big_button(words: text, how: text, x: real, y: real, w: real, color: whole, l: Look) {
   if how == "full" {
-    glass(x, y, w, 56.0, 14.0, l.one, 18.0, void())
-    cut(x, y, w, 56.0, 14.0)
+    glass(x, y, w, 56.0, 14.0, l.one, 18.0, l.void, l)
+    cut(x, y, w, 56.0, 14.0, l)
     canvas.fill(canvas.linear(x, 0.0, x + w, 0.0, [l.one, l.two]))
-    say_middle(words, x + w / 2.0, y + 18.0, 15.0, 1, 3.0, void())
+    say_middle(words, x + w / 2.0, y + 18.0, 15.0, 1, 3.0, l.void, l)
   } else if how == "line" {
-    glass(x, y, w, 56.0, 14.0, color, 10.0, faint(panel(), 0.8))
-    say_middle(words, x + w / 2.0, y + 18.0, 15.0, 1, 3.0, color)
+    glass(x, y, w, 56.0, 14.0, color, 10.0, faint(l.panel, 0.8), l)
+    say_middle(words, x + w / 2.0, y + 18.0, 15.0, 1, 3.0, color, l)
   } else {
-    glass(x, y, w, 56.0, 14.0, faint(low(), 0.4), 0.0, faint(panel(), 0.6))
-    say_middle(words, x + w / 2.0, y + 18.0, 15.0, 1, 3.0, low())
+    glass(x, y, w, 56.0, 14.0, faint(l.low, 0.4), 0.0, faint(l.panel, 0.6), l)
+    say_middle(words, x + w / 2.0, y + 18.0, 15.0, 1, 3.0, l.low, l)
   }
 }
 
 // A small sign with a frame. Gives how wide it is.
-fn sign(words: text, x: real, y: real, color: whole) -> real {
-  w = wide(words, 10.0, 1, 0.0) + 12.0
-  cut(x + 0.5, y + 0.5, w - 1.0, 17.0, 5.0)
+fn sign(words: text, x: real, y: real, color: whole, l: Look) -> real {
+  w = wide(words, 10.0, 1, 0.0, l) + 12.0
+  cut(x + 0.5, y + 0.5, w - 1.0, 17.0, 5.0, l)
   canvas.stroke(1.0, color)
-  say(words, x + 6.0, y + 2.0, 10.0, 1, 0.0, color)
+  say(words, x + 6.0, y + 2.0, 10.0, 1, 0.0, color, l)
   return w
 }
 
@@ -7301,7 +7867,7 @@ fn megabytes(size: whole) -> text {
 }
 
 fn chip_middle(words: text, x: real, y: real, on_: truth, l: Look) {
-  chip(words, x - chip_width(words) / 2.0, y, on_, l.one)
+  chip(words, x - chip_width(words, l) / 2.0, y, on_, l.one, l)
 }
 
 // Chips in one row that can be moved sideways. Gives where they can be touched.
@@ -7309,9 +7875,9 @@ fn chip_strip(names: list of text, lit: whole, what: text, moved_: real, y: real
   zones = [] of Zone
   x = 16.0 - moved_
   for i in 0 to length(names) - 1 {
-    w = chip_width(names[i])
+    w = chip_width(names[i], l)
     if x < canvas.width() and x + w > 0.0 {
-      chip(names[i], x, y, i == lit, l.one)
+      chip(names[i], x, y, i == lit, l.one, l)
       add Zone { x = x, y = y - 6.0, w = w, h = 42.0, what = what, n = i } to zones
     }
     set x = x + w + 8.0
@@ -7319,10 +7885,10 @@ fn chip_strip(names: list of text, lit: whole, what: text, moved_: real, y: real
   return zones
 }
 
-fn strip_most(names: list of text, w: real) -> real {
+fn strip_most(names: list of text, w: real, l: Look) -> real {
   total = 24.0
   for name in names {
-    set total = total + chip_width(name) + 8.0
+    set total = total + chip_width(name, l) + 8.0
   }
   return max(0.0, total - w)
 }
@@ -7334,7 +7900,7 @@ fn station_art(s: Station, logo: whole, x: real, y: real, size: real, behind: wh
   } else {
     planet(x, y, size, size, seed_of(s.id), l)
   }
-  trim_corners(x, y, size, size, 8.0, behind)
+  trim_corners(x, y, size, size, 8.0, behind, l)
 }
 
 // What is on, or how it goes.
@@ -7457,11 +8023,6 @@ fn mini_room(count: whole) -> real {
   return 0.0
 }
 
-// Where the floor begins behind the player.
-fn floor_at(h: real) -> real {
-  return h * 0.72
-}
-
 fn floor_real(x: real) -> real {
   return to_real(floor(x))
 }
@@ -7479,40 +8040,46 @@ fn square(cover: whole, x: real, y: real, side: real, seed: whole, l: Look) {
 }
 
 // A cover with two corners cut off, or a dark place where it will be.
-fn show_art(picture: whole, x: real, y: real, size: real, corner: real, behind: whole) {
+fn show_art(picture: whole, x: real, y: real, size: real, corner: real, behind: whole, l: Look) {
   if picture == 0 {
-    cut(x, y, size, size, corner)
-    canvas.fill(faint(hex(1708600), 0.8))
+    cut(x, y, size, size, corner, l)
+    canvas.fill(faint(l.hole, 0.8))
     return
   }
   canvas.picture(picture, x, y, size, size)
-  trim_corners(x, y, size, size, corner, behind)
+  trim_corners(x, y, size, size, corner, behind, l)
 }
 
-fn show_round(picture: whole, x: real, y: real, size: real) {
+fn show_round(picture: whole, x: real, y: real, size: real, l: Look) {
   if picture == 0 {
-    canvas.circle(x + size / 2.0, y + size / 2.0, size / 2.0, faint(hex(1708600), 0.8))
+    canvas.circle(x + size / 2.0, y + size / 2.0, size / 2.0, faint(l.hole, 0.8))
   } else {
     canvas.disc(picture, x + size / 2.0, y + size / 2.0, size / 2.0, 0.0)
   }
 }
 
-fn chip_icon(words: text, name: text, x: real, y: real, color: whole) {
-  w = chip_width(words) + 22.0
-  cut(x + 0.5, y + 0.5, w - 1.0, 29.0, 8.0)
-  canvas.stroke(1.0, faint(color, 0.5))
+fn chip_icon(words: text, name: text, x: real, y: real, color: whole, l: Look) {
+  w = chip_width(words, l) + 22.0
+  if l.page > 0 {
+    canvas.box(x, y, w, 30.0, l.panel)
+    cut(x + 1.0, y + 1.0, w - 2.0, 28.0, 0.0, l)
+    canvas.stroke(2.0, l.line)
+  } else {
+    cut(x + 0.5, y + 0.5, w - 1.0, 29.0, 8.0, l)
+    canvas.stroke(1.0, faint(color, 0.5))
+  }
   icon(name, x + 13.0, y + 7.0, 16.0, color)
-  say(words, x + 36.0, y + 7.0, 12.0, 1, 2.0, color)
+  say(words, x + 36.0, y + 7.0, 12.0, 1, 2.0, color, l)
 }
 
 // The box in front of a song while picking several.
 fn tick_box(y: real, on_: truth, l: Look) {
   if on_ {
-    cut(14.0, y + 21.0, 22.0, 22.0, 8.0)
+    cut(14.0, y + 21.0, 22.0, 22.0, 8.0, l)
     canvas.fill(l.one)
-    say_middle("✓", 25.0, y + 23.0, 13.0, 1, 0.0, void())
+    say_middle("✓", 25.0, y + 23.0, 13.0, 1, 0.0, l.void, l)
   } else {
-    cut(14.8, y + 21.8, 20.4, 20.4, 8.0)
+    cut(14.8, y + 21.8, 20.4, 20.4, 8.0, l)
     canvas.stroke(1.5, faint(l.one, 0.6))
   }
 }
@@ -7520,52 +8087,52 @@ fn tick_box(y: real, on_: truth, l: Look) {
 // A playlist as a picture with its name below.
 fn draw_card(g: Group, art: whole, x: real, y: real, size: real, pinned: truth, l: Look) {
   if length(g.songs) > 0 {
-    show_art(art, x, y, size, 14.0, void())
+    show_art(art, x, y, size, 14.0, l.void, l)
   } else {
-    glass(x, y, size, size, 14.0, faint(l.one, 0.35), 0.0, faint(panel(), 0.8))
-    say_middle("◌", x + size / 2.0, y + size * 0.3, 36.0, 1, 0.0, faint(l.one, 0.5))
+    glass(x, y, size, size, 14.0, faint(l.one, 0.35), 0.0, faint(l.panel, 0.8), l)
+    say_middle("◌", x + size / 2.0, y + size * 0.3, 36.0, 1, 0.0, faint(l.one, 0.5), l)
   }
   if pinned {
     icon("push_pin", x + size - 22.0, y + 6.0, 16.0, l.ink)
   }
-  say_fit(g.title, x, y + size + 7.0, 13.0, 3, 0.3, size, high())
-  say_fit(g.note, x, y + size + 25.0, 11.0, 2, 0.4, size, low())
+  say_fit(g.title, x, y + size + 7.0, 13.0, 3, 0.3, size, l.high, l)
+  say_fit(g.note, x, y + size + 25.0, 11.0, 2, 0.4, size, l.low, l)
 }
 
 // A mix: its name on a picture, in one of the colors between the two of the theme.
 fn draw_mix(g: Group, art: whole, x: real, y: real, n: whole, l: Look) {
   tint = between(l.one, l.ink, to_real(n mod 4) / 3.0)
-  show_art(art, x, y, 150.0, 14.0, void())
-  canvas.box(x, y, 150.0, 150.0, canvas.linear(x, y, x, y + 150.0, [faint(tint, 0.25), faint(void(), 0.9)]))
-  trim_corners(x, y, 150.0, 150.0, 14.0, void())
-  glass(x, y, 150.0, 150.0, 14.0, tint, 8.0, faint(void(), 0.0))
-  rows = rows_of(g.title, 15.0, 5, 130.0, 2)
+  show_art(art, x, y, 150.0, 14.0, l.void, l)
+  canvas.box(x, y, 150.0, 150.0, canvas.linear(x, y, x, y + 150.0, [faint(tint, 0.25), faint(l.void, 0.9)]))
+  trim_corners(x, y, 150.0, 150.0, 14.0, l.void, l)
+  glass(x, y, 150.0, 150.0, 14.0, tint, 8.0, faint(l.void, 0.0), l)
+  rows = rows_of(g.title, 15.0, 5, 130.0, 2, l)
   for i in 0 to length(rows) - 1 {
-    say(rows[i], x + 10.0, y + 126.0 - to_real(length(rows) - i) * 19.0, 15.0, 5, 0.2, high())
+    say(rows[i], x + 10.0, y + 126.0 - to_real(length(rows) - i) * 19.0, 15.0, 5, 0.2, l.high, l)
   }
-  say("{tracks(length(g.songs))}", x + 10.0, y + 127.0, 10.0, 0, 0.0, tint)
+  say("{tracks(length(g.songs))}", x + 10.0, y + 127.0, 10.0, 0, 0.0, tint, l)
 }
 
 // Chips in as many rows as they need. Gives how high they are together.
 fn chips_at(names: list of text, lit: whole, x: real, y: real, room: real, l: Look) -> real {
-  zones = chip_zones(names, "", [] of whole, x, y, room)
+  zones = chip_zones(names, "", [] of whole, x, y, room, l)
   for i in 0 to length(names) - 1 {
-    chip(names[i], zones[i].x, zones[i].y + 6.0, i == lit, l.one)
+    chip(names[i], zones[i].x, zones[i].y + 6.0, i == lit, l.one, l)
   }
-  return to_real(chip_rows(names, room)) * 38.0
+  return to_real(chip_rows(names, room, l)) * 38.0
 }
 
-fn chip_rows(names: list of text, room: real) -> whole {
-  zones = chip_zones(names, "", [] of whole, 0.0, 0.0, room)
+fn chip_rows(names: list of text, room: real, l: Look) -> whole {
+  zones = chip_zones(names, "", [] of whole, 0.0, 0.0, room, l)
   return 1 + round((zones[length(zones) - 1].y - zones[0].y) / 38.0)
 }
 
-fn chip_zones(names: list of text, what: text, numbers: list of whole, x: real, y: real, room: real) -> list of Zone {
+fn chip_zones(names: list of text, what: text, numbers: list of whole, x: real, y: real, room: real, l: Look) -> list of Zone {
   zones = [] of Zone
   cx = x
   cy = y
   for i in 0 to length(names) - 1 {
-    wide_ = chip_width(names[i])
+    wide_ = chip_width(names[i], l)
     if cx > x and cx + wide_ > x + room {
       set cx = x
       set cy = cy + 38.0
@@ -7576,8 +8143,8 @@ fn chip_zones(names: list of text, what: text, numbers: list of whole, x: real, 
   return zones
 }
 
-fn label(words: text, y: real) {
-  say(words, 16.0, y, 11.0, 1, 2.0, low())
+fn label(words: text, y: real, l: Look) {
+  say(words, 16.0, y, 11.0, 1, 2.0, l.low, l)
 }
 
 // The bars: what is really heard, or something that dances if nobody measures it.
@@ -7600,15 +8167,15 @@ fn dance(levels: list of real, left: real, y: real, room: real, time: real, live
 
 // Something that is on or off.
 fn switch_row(title: text, note: text, on_: truth, y: real, w: real, l: Look) {
-  say_fit(title, 16.0, y + 8.0, 15.0, 3, 0.3, w - 100.0, high())
-  say_fit(note, 16.0, y + 31.0, 12.0, 2, 0.3, w - 100.0, low())
+  say_fit(title, 16.0, y + 8.0, 15.0, 3, 0.3, w - 100.0, l.high, l)
+  say_fit(note, 16.0, y + 31.0, 12.0, 2, 0.3, w - 100.0, l.low, l)
   if on_ {
     canvas.round_box(w - 64.0, y + 15.0, 48.0, 26.0, 13.0, l.one)
-    canvas.circle(w - 29.0, y + 28.0, 9.0, void())
+    canvas.circle(w - 29.0, y + 28.0, 9.0, l.void)
   } else {
-    canvas.round_box(w - 64.0, y + 15.0, 48.0, 26.0, 13.0, faint(low(), 0.5))
-    canvas.round_box(w - 62.5, y + 16.5, 45.0, 23.0, 11.5, panel())
-    canvas.circle(w - 51.0, y + 28.0, 7.0, low())
+    canvas.round_box(w - 64.0, y + 15.0, 48.0, 26.0, 13.0, faint(l.low, 0.5))
+    canvas.round_box(w - 62.5, y + 16.5, 45.0, 23.0, 11.5, l.panel)
+    canvas.circle(w - 51.0, y + 28.0, 7.0, l.low)
   }
 }
 
@@ -7617,13 +8184,13 @@ fn draw_job(j: Job, lines: list of text, more_lines: list of text, x: real, y: r
   color = l.ink
   state = "IN ORBIT · QUEUED"
   if j.state == "failed" {
-    set color = red()
+    set color = l.red
     set state = "SIGNAL LOST"
   } else if j.state == "done" {
     set color = l.one
     set state = "DOCKED ✓"
   } else if j.state == "stopped" {
-    set color = low()
+    set color = l.low
     set state = "ABORTED"
   } else if j.state == "locking" {
     set state = "LOCKING ON"
@@ -7635,17 +8202,17 @@ fn draw_job(j: Job, lines: list of text, more_lines: list of text, x: real, y: r
   if j.items > 1 and (j.state == "receiving" or j.state == "working") {
     set state = "{split(state, " ")[0]} {j.item}/{j.items}"
   }
-  glass(x, y, w, tall, 14.0, faint(color, 0.6), 0.0, faint(panel(), 0.85))
+  glass(x, y, w, tall, 14.0, faint(color, 0.6), 0.0, faint(l.panel, 0.85), l)
   title = j.title
   if title == "" {
     set title = j.wish.address
   }
-  say_fit(title, x + 12.0, y + 11.0, 14.0, 3, 0.3, w - 70.0, high())
+  say_fit(title, x + 12.0, y + 11.0, 14.0, 3, 0.3, w - 70.0, l.high, l)
   name = upper(j.wish.format)
   if name == "BEST" {
     set name = "ORIGINAL"
   }
-  say_fit("{name} · {state}", x + 12.0, y + 32.0, 11.0, 0, 1.0, w - 24.0, color)
+  say_fit("{name} · {state}", x + 12.0, y + 32.0, 11.0, 0, 1.0, w - 24.0, color, l)
   cy = y + 52.0
   if active(j.state) {
     done = j.done
@@ -7657,7 +8224,7 @@ fn draw_job(j: Job, lines: list of text, more_lines: list of text, x: real, y: r
     set cy = cy + 12.0
   }
   for row in lines {
-    say(row, x + 12.0, cy, 13.0, 2, 0.2, low())
+    say(row, x + 12.0, cy, 13.0, 2, 0.2, l.low, l)
     set cy = cy + 18.0
   }
   if j.detail != "" {
@@ -7665,10 +8232,10 @@ fn draw_job(j: Job, lines: list of text, more_lines: list of text, x: real, y: r
     if length(more_lines) > 0 {
       set words = "– DETAILS"
     }
-    say(words, x + 12.0, cy + 3.0, 11.0, 0, 1.0, low())
+    say(words, x + 12.0, cy + 3.0, 11.0, 0, 1.0, l.low, l)
     set cy = cy + 22.0
     for row in more_lines {
-      say(row, x + 12.0, cy, 11.0, 0, 0.0, low())
+      say(row, x + 12.0, cy, 11.0, 0, 0.0, l.low, l)
       set cy = cy + 15.0
     }
   }
@@ -7676,30 +8243,35 @@ fn draw_job(j: Job, lines: list of text, more_lines: list of text, x: real, y: r
 
 // A small tab next to a title. Gives how wide it is.
 fn small_tab(words: text, x: real, y: real, l: Look) -> real {
-  w = wide(words, 10.0, 1, 1.0) + 17.0
-  cut(x + 0.5, y + 0.5, w - 1.0, 20.0, 8.0)
-  canvas.fill(faint(l.one, 0.1))
-  canvas.stroke(1.0, faint(l.one, 0.7))
-  say(words, x + 8.0, y + 4.0, 10.0, 1, 1.0, l.one)
+  w = wide(words, 10.0, 1, 1.0, l) + 17.0
+  cut(x + 0.5, y + 0.5, w - 1.0, 20.0, 8.0, l)
+  if l.page > 0 {
+    canvas.fill(l.panel)
+    canvas.stroke(2.0, l.line)
+  } else {
+    canvas.fill(faint(l.one, 0.1))
+    canvas.stroke(1.0, faint(l.one, 0.7))
+  }
+  say(words, x + 8.0, y + 4.0, 10.0, 1, 1.0, l.one, l)
   return w
 }
 
 fn draw_row(s: Song, arts: table of text to whole, left: real, y: real, w: real, lit: truth, active: truth, playing: truth, time: real, l: Look) {
-  color = high()
+  color = l.high
   if lit {
     canvas.box(0.0, y, w, 64.0, faint(l.one, 0.08))
     set color = l.one
   }
-  show_art(arts["s{s.art}"] else 0, left + 16.0, y + 8.0, 48.0, 8.0, void())
+  show_art(arts["s{s.art}"] else 0, left + 16.0, y + 8.0, 48.0, 8.0, l.void, l)
   if active {
-    canvas.box(left + 16.0, y + 8.0, 48.0, 48.0, faint(void(), 0.55))
-    bars(left + 31.0, y + 23.0, 18.0, time, playing, l.one)
+    canvas.box(left + 16.0, y + 8.0, 48.0, 48.0, faint(l.void, 0.55))
+    bars(left + 31.0, y + 23.0, 18.0, time, playing, l.one, l)
   }
   t = clock_text(s.seconds)
   time_wide = to_real(length(t)) * 7.2
-  say_fit(s.title, left + 76.0, y + 11.0, 15.0, 3, 0.3, w - left - 100.0 - time_wide, color)
-  say_fit(s.artist, left + 76.0, y + 34.0, 13.0, 2, 0.4, w - left - 100.0 - time_wide, low())
-  say(t, w - 16.0 - time_wide, y + 24.0, 12.0, 0, 0.0, low())
+  say_fit(s.title, left + 76.0, y + 11.0, 15.0, 3, 0.3, w - left - 100.0 - time_wide, color, l)
+  say_fit(s.artist, left + 76.0, y + 34.0, 13.0, 2, 0.4, w - left - 100.0 - time_wide, l.low, l)
+  say(t, w - 16.0 - time_wide, y + 24.0, 12.0, 0, 0.0, l.low, l)
 }
 
 // A record: black with grooves, and light that turns with it.
@@ -7772,6 +8344,7 @@ mission {
   link clock.rang -> disc.rang
   link music.allowed -> disc.answer
   link music.finished -> disc.finished
+  link music.plugged -> disc.plugged
   link music.removed -> disc.removed
   link music.next -> disc.next
   link music.previous -> disc.previous

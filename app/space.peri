@@ -22,7 +22,7 @@ fn some_stars() -> list of Star {
 
 // The clouds hardly move, so they're drawn once, on a layer of their own.
 fn clouds(w: real, h: real, l: Look) {
-  canvas.clear(void())
+  canvas.clear(l.void)
   one_cloud(0.12 * w, 0.18 * h, 0.95 * w, l.ink)
   one_cloud(0.92 * w, 0.62 * h, 0.85 * w, l.one)
   one_cloud(0.55 * w, 0.35 * h, 0.6 * w, hex(8084479))
@@ -82,6 +82,11 @@ fn shooting(top: real, w: real, h: real, time: real, color: whole) {
   canvas.circle(x, y, 1.8, faint(canvas.color(255, 255, 255), much))
 }
 
+// Where the floor begins behind the player.
+fn floor_at(h: real) -> real {
+  return h * 0.72
+}
+
 // Smaller on wide screens, so that the letters next to the disc can be read.
 fn sun_size(w: real, h: real) -> real {
   return min(w * 0.34, h * 0.26)
@@ -93,9 +98,9 @@ fn sunset(w: real, h: real, horizon: real, l: Look) {
   x = w / 2.0
   canvas.only(0.0, 0.0, w, horizon)
   canvas.circle(x, horizon, r * 1.6, canvas.radial(x, horizon, r * 1.6, [faint(l.two, 0.35), faint(l.two, 0.0)]))
-  canvas.circle(x, horizon, r, canvas.linear(0.0, horizon - r, 0.0, horizon, [hex(16769126), l.two, between(void(), l.one, 0.7)]))
+  canvas.circle(x, horizon, r, canvas.linear(0.0, horizon - r, 0.0, horizon, [hex(16769126), l.two, between(l.void, l.one, 0.7)]))
   canvas.everywhere()
-  canvas.box(0.0, horizon, w, h - horizon, canvas.linear(0.0, horizon, 0.0, h, [hex(656920), void()]))
+  canvas.box(0.0, horizon, w, h - horizon, canvas.linear(0.0, horizon, 0.0, h, [hex(656920), l.void]))
   for i in -14 to 14 {
     canvas.line(x + to_real(i) * w * 0.02, horizon, x + to_real(i) * w * 0.16, h, 1.0, faint(l.one, 0.28))
   }
@@ -113,7 +118,7 @@ fn moving_sunset(top: real, w: real, h: real, horizon: real, time: real, l: Look
     y = horizon - r * 0.55 * (1.0 - p)
     up = horizon - y
     half = sqrt(max(0.0, r * r - up * up))
-    canvas.box(x - half, top + y, half * 2.0, 1.0 + 5.0 * p, void())
+    canvas.box(x - half, top + y, half * 2.0, 1.0 + 5.0 * p, l.void)
   }
   // A city far away, and mountains in front of it.
   at = 0.0

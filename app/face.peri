@@ -52,27 +52,27 @@ fn draw_face(f: Face, w: real, h: real, title: text, artist: text, heart: text, 
   }
   if art != 0 {
     canvas.picture(art, x, y, side, side)
-    trim_corners(x - 0.5, y - 0.5, side + 1.0, side + 1.0, 8.0, canvas.color(14, 11, 31))
+    trim_corners(x - 0.5, y - 0.5, side + 1.0, side + 1.0, 8.0, canvas.color(14, 11, 31), l)
   } else {
     planet(x, y, side, side, 7, l)
   }
   left = x + side + 12.0
   if f.kind == "large" {
     room = w - left - 14.0
-    rows = rows_of(title, 16.0, 3, room, 2)
+    rows = rows_of(title, 16.0, 3, room, 2, l)
     ty = y + side / 2.0 - (to_real(length(rows)) * 21.0 + 20.0) / 2.0
     for i in 0 to length(rows) - 1 {
-      say(rows[i], left, ty + to_real(i) * 21.0, 16.0, 3, 0.0, l.one)
+      say(rows[i], left, ty + to_real(i) * 21.0, 16.0, 3, 0.0, l.one, l)
     }
-    say_fit(artist, left, ty + to_real(length(rows)) * 21.0 + 2.0, 12.0, 2, 0.2, room, low())
+    say_fit(artist, left, ty + to_real(length(rows)) * 21.0 + 2.0, 12.0, 2, 0.2, room, l.low, l)
   } else if f.kind == "wide" {
     room = part_w * to_real(f.first) - left
     if not ready {
       set room = w - left - 14.0
     }
     if room > 30.0 {
-      say_fit(title, left, h / 2.0 - 20.0, 14.0, 3, 0.0, room, l.one)
-      say_fit(artist, left, h / 2.0 + 2.0, 12.0, 2, 0.2, room, low())
+      say_fit(title, left, h / 2.0 - 20.0, 14.0, 3, 0.0, room, l.one, l)
+      say_fit(artist, left, h / 2.0 + 2.0, 12.0, 2, 0.2, room, l.low, l)
     }
   }
   if not ready {
@@ -93,15 +93,15 @@ fn draw_face(f: Face, w: real, h: real, title: text, artist: text, heart: text, 
       size = min(38.0, part_w)
       icon(name, cx - size / 2.0, cy - size / 2.0, size, l.one)
     } else if what == "heart" and heart != "" {
-      color = low()
+      color = l.low
       if heart == "favorite" {
         set color = l.two
       }
       icon(heart, cx - 11.0, cy - 11.0, 22.0, color)
     } else if what == "previous" {
-      icon("skip_previous", cx - 13.0, cy - 13.0, 26.0, high())
+      icon("skip_previous", cx - 13.0, cy - 13.0, 26.0, l.high)
     } else if what == "next" {
-      icon("skip_next", cx - 13.0, cy - 13.0, 26.0, high())
+      icon("skip_next", cx - 13.0, cy - 13.0, 26.0, l.high)
     }
   }
 }

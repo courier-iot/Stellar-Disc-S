@@ -6,14 +6,52 @@ shape Look {
   one: whole
   two: whole
   ink: whole
+  // The dark behind everything, panels, bright and quiet letters, and a warning.
+  void: whole
+  panel: whole
+  high: whole
+  low: whole
+  red: whole
+  // Where a picture will be.
+  hole: whole
+  // 0 for neon, 1 for ink on paper, 2 for ink on charcoal; then the color of lines and shadows.
+  page: whole
+  line: whole
+  shade: whole
+}
+
+// How it should look, as it's saved.
+shape Visuals {
+  theme: whole
+  charcoal: truth
+  ink: whole
+  black: truth
+  moving: truth
+  scene: text
+  modern: truth
 }
 
 fn hex(code_: whole) -> whole {
   return canvas.color(code_ / 65536, code_ / 256 mod 256, code_ mod 256)
 }
 
+// Neon on the dark of space.
 fn look(name: text, one: whole, two: whole, ink: whole) -> Look {
-  return Look { name = name, one = hex(one), two = hex(two), ink = hex(ink) }
+  return Look {
+    name = name,
+    one = hex(one),
+    two = hex(two),
+    ink = hex(ink),
+    void = hex(328717),
+    panel = hex(920351),
+    high = hex(15264511),
+    low = hex(9211829),
+    red = hex(16731501),
+    hole = hex(1708600),
+    page = 0,
+    line = hex(15264511),
+    shade = hex(1118481),
+  }
 }
 
 fn all_looks() -> list of Look {
@@ -30,25 +68,86 @@ fn all_looks() -> list of Look {
   ]
 }
 
-// The dark behind everything, panels, and bright and quiet letters.
-fn void() -> whole {
-  return hex(328717)
+// The colors of ink, on paper or on charcoal: the ink, and its darker shade for words.
+fn inks(charcoal: truth) -> list of Look {
+  if charcoal {
+    return [
+      page_look("RED INK", 16734830, 16747159, true),
+      page_look("BLUE INK", 7248895, 10337279, true),
+      page_look("PURE INK", 14868180, 14868180, true),
+    ]
+  }
+  return [
+    page_look("RED INK", 14100029, 10688299, false),
+    page_look("BLUE INK", 2056150, 1525148, false),
+    page_look("PURE INK", 1118481, 1118481, false),
+  ]
 }
 
-fn panel() -> whole {
-  return hex(920351)
+// A page of a comic: paper, black ink, and frames with a hard shadow.
+fn page_look(name: text, one: whole, ink: whole, charcoal: truth) -> Look {
+  if charcoal {
+    return Look {
+      name = "{name} CHARCOAL",
+      one = hex(one),
+      two = hex(14868180),
+      ink = hex(ink),
+      void = hex(2763309),
+      panel = hex(3816002),
+      high = hex(14868180),
+      low = hex(10591637),
+      red = hex(16739199),
+      hole = hex(3289654),
+      page = 2,
+      line = hex(14868180),
+      shade = hex(1118483),
+    }
+  }
+  return Look {
+    name = name,
+    one = hex(one),
+    two = hex(1118481),
+    ink = hex(ink),
+    void = hex(15986662),
+    panel = hex(16777215),
+    high = hex(1118481),
+    low = hex(4868682),
+    red = hex(11735595),
+    hole = hex(14999507),
+    page = 1,
+    line = hex(1118481),
+    shade = hex(1118481),
+  }
 }
 
-fn high() -> whole {
-  return hex(15264511)
+// What the settings make of it: theme 0 is neon, 1 is ink.
+fn dressed(n: whole, v: Visuals) -> Look {
+  if v.theme == 1 {
+    return inks(v.charcoal)[max(0, min(2, v.ink))]
+  }
+  l = all_looks()[max(0, min(length(all_looks()) - 1, n))]
+  if v.black {
+    set l.void = canvas.color(0, 0, 0)
+    set l.name = "{l.name} BLACK"
+  }
+  return l
 }
 
-fn low() -> whole {
-  return hex(9211829)
-}
-
-fn red() -> whole {
-  return hex(16731501)
+// The widget is always dark, because nobody knows what is behind it.
+fn on_glass(l: Look) -> Look {
+  if l.page == 0 {
+    return l
+  }
+  dark = look(l.name, 0, 0, 0)
+  set dark.one = l.one
+  set dark.two = l.one
+  set dark.ink = l.one
+  if l.page == 1 {
+    set dark.one = between(l.one, canvas.color(255, 255, 255), 0.35)
+    set dark.two = dark.one
+    set dark.ink = dark.one
+  }
+  return dark
 }
 
 fn faint(color: whole, much: real) -> whole {
@@ -80,7 +179,7 @@ fn home_of(c: whole) -> whole {
   if c >= 11904 and c <= 40959 or c >= 63744 and c <= 64255 or c >= 65280 and c <= 65519 {
     return 2
   }
-  if has("▶✓◈♥♡◎◐◑◌✧☰✕∞●◉○⇣⇄▤★☆♪↑↓←→✎", letter(c)) {
+  if has("▶✓◈♥♡◎◐◑◌✧☰✕∞●◉○⇣⇄▤★☆♪↑↓←→✎♫≋⌬↗", letter(c)) {
     return 1
   }
   if c > 65535 or c >= 65024 and c <= 65039 or c >= 9728 and c <= 10175 or c == 8205 {
@@ -89,13 +188,15 @@ fn home_of(c: whole) -> whole {
   return 0
 }
 
-fn use_style(style: whole, home: whole) {
+fn use_style(style: whole, home: whole, l: Look) {
   if home == 1 {
     canvas.use_font(canvas.font("fonts/signs.ttf"))
   } else if home == 2 {
     canvas.use_font(canvas.font("fonts/jp.ttf"))
   } else if home == 3 {
     canvas.use_font(canvas.font("fonts/kr.ttf"))
+  } else if home == 4 {
+    canvas.use_font(canvas.font("fonts/comic.ttf"))
   } else if style < 2 {
     canvas.use_font(0)
     canvas.bold(style == 1)
@@ -111,12 +212,23 @@ fn use_style(style: whole, home: whole) {
 }
 
 // Go through a text, and write it unless 'color' is -1. Gives where it ends.
-fn along(words: text, x: real, y: real, size: real, style: whole, space: real, color: whole) -> real {
+fn along(words: text, x: real, y_: real, size_: real, style: whole, space: real, color: whole, l: Look) -> real {
   at = x
+  y = y_
+  size = size_
+  // On paper, the letters for signs are those of a comic. They're narrow, so make them larger.
+  comic = l.page > 0 and style < 2
+  if comic {
+    set size = size_ * 1.18
+    set y = y_ - size_ * 0.1
+  }
   run = ""
   home = -2
-  for l in letters(words) {
-    h = home_of(code(l))
+  for sign_ in letters(words) {
+    h = home_of(code(sign_))
+    if comic and h == 0 and code(sign_) < 383 {
+      set h = 4
+    }
     if h < 0 {
       skip
     }
@@ -129,11 +241,11 @@ fn along(words: text, x: real, y: real, size: real, style: whole, space: real, c
         set run = ""
       }
       if h != home {
-        use_style(style, h)
+        use_style(style, h, l)
         set home = h
       }
     }
-    set run = "{run}{l}"
+    set run = "{run}{sign_}"
   }
   if run != "" {
     if color >= 0 {
@@ -146,31 +258,31 @@ fn along(words: text, x: real, y: real, size: real, style: whole, space: real, c
   return at
 }
 
-fn wide(words: text, size: real, style: whole, space: real) -> real {
-  return along(words, 0.0, 0.0, size, style, space, -1)
+fn wide(words: text, size: real, style: whole, space: real, l: Look) -> real {
+  return along(words, 0.0, 0.0, size, style, space, -1, l)
 }
 
-fn say(words: text, x: real, y: real, size: real, style: whole, space: real, color: whole) {
-  end = along(words, x, y, size, style, space, color)
+fn say(words: text, x: real, y: real, size: real, style: whole, space: real, color: whole, l: Look) {
+  end = along(words, x, y, size, style, space, color, l)
   if end < 0.0 {
     return
   }
 }
 
-fn say_middle(words: text, x: real, y: real, size: real, style: whole, space: real, color: whole) {
-  say(words, x - wide(words, size, style, space) / 2.0, y, size, style, space, color)
+fn say_middle(words: text, x: real, y: real, size: real, style: whole, space: real, color: whole, l: Look) {
+  say(words, x - wide(words, size, style, space, l) / 2.0, y, size, style, space, color, l)
 }
 
 // Cut a text so that it fits, with three dots at its end.
-fn fit(words: text, size: real, style: whole, space: real, room: real) -> text {
-  if wide(words, size, style, space) <= room {
+fn fit(words: text, size: real, style: whole, space: real, room: real, l: Look) -> text {
+  if wide(words, size, style, space, l) <= room {
     return words
   }
   low_ = 0
   high_ = length(words)
   while low_ < high_ {
     middle = (low_ + high_ + 1) / 2
-    if wide("{part(words, 0, middle)}…", size, style, space) <= room {
+    if wide("{part(words, 0, middle)}…", size, style, space, l) <= room {
       set low_ = middle
     } else {
       set high_ = middle - 1
@@ -179,12 +291,12 @@ fn fit(words: text, size: real, style: whole, space: real, room: real) -> text {
   return "{trim(part(words, 0, low_))}…"
 }
 
-fn say_fit(words: text, x: real, y: real, size: real, style: whole, space: real, room: real, color: whole) {
-  say(fit(words, size, style, space, room), x, y, size, style, space, color)
+fn say_fit(words: text, x: real, y: real, size: real, style: whole, space: real, room: real, color: whole, l: Look) {
+  say(fit(words, size, style, space, room, l), x, y, size, style, space, color, l)
 }
 
 // Split a text into rows that fit.
-fn rows_of(words: text, size: real, style: whole, room: real, most: whole) -> list of text {
+fn rows_of(words: text, size: real, style: whole, room: real, most: whole, l: Look) -> list of text {
   rows = [] of text
   row = ""
   for word in split(words, " ") {
@@ -192,30 +304,34 @@ fn rows_of(words: text, size: real, style: whole, room: real, most: whole) -> li
     if row != "" {
       set longer = "{row} {word}"
     }
-    if length(rows) + 1 < most and row != "" and wide(longer, size, style, 0.0) > room {
+    if length(rows) + 1 < most and row != "" and wide(longer, size, style, 0.0, l) > room {
       add row to rows
       set row = word
     } else {
       set row = longer
     }
   }
-  add fit(row, size, style, 0.0, room) to rows
+  add fit(row, size, style, 0.0, room, l) to rows
   return rows
 }
 
 // The name of the app and of pages, with a soft light around it.
-fn neon(words: text, x: real, y: real, size: real, room: real, color: whole) {
-  t = fit(words, size, 1, 3.0, room)
-  w = wide(t, size, 1, 3.0)
+fn neon(words: text, x: real, y: real, size: real, room: real, color: whole, l: Look) {
+  if l.page > 0 {
+    say(fit(words, size * 1.05, 1, 1.5, room, l), x, y, size * 1.05, 1, 1.5, l.high, l)
+    return
+  }
+  t = fit(words, size, 1, 3.0, room, l)
+  w = wide(t, size, 1, 3.0, l)
   canvas.round_box(x - 6.0, y + size * 0.3, w + 12.0, size * 0.75, size * 0.37, faint(color, 0.05))
   for d in 1 to 2 {
     r = to_real(d) * 0.9
-    say(t, x - r, y, size, 1, 3.0, faint(color, 0.16))
-    say(t, x + r, y, size, 1, 3.0, faint(color, 0.16))
-    say(t, x, y - r, size, 1, 3.0, faint(color, 0.16))
-    say(t, x, y + r, size, 1, 3.0, faint(color, 0.16))
+    say(t, x - r, y, size, 1, 3.0, faint(color, 0.16), l)
+    say(t, x + r, y, size, 1, 3.0, faint(color, 0.16), l)
+    say(t, x, y - r, size, 1, 3.0, faint(color, 0.16), l)
+    say(t, x, y + r, size, 1, 3.0, faint(color, 0.16), l)
   }
-  say(t, x, y, size, 1, 3.0, color)
+  say(t, x, y, size, 1, 3.0, color, l)
 }
 
 fn clock_text(seconds: real) -> text {
@@ -238,7 +354,11 @@ fn clock_text(seconds: real) -> text {
 // ---- panels ----
 
 // The shape of everything here: a box with two corners cut off.
-fn cut(x: real, y: real, w: real, h: real, c: real) {
+fn cut(x: real, y: real, w: real, h: real, c_: real, l: Look) {
+  c = c_
+  if l.page > 0 {
+    set c = 0.0
+  }
   canvas.new_path()
   canvas.move_to(x + c, y)
   canvas.line_to(x + w, y)
@@ -250,49 +370,85 @@ fn cut(x: real, y: real, w: real, h: real, c: real) {
 }
 
 // Dark glass with a bright edge, and light around it.
-fn glass(x: real, y: real, w: real, h: real, c: real, color: whole, glow: real, inside: whole) {
+fn glass(x: real, y: real, w: real, h: real, c: real, color: whole, glow: real, inside: whole, l: Look) {
+  if l.page > 0 {
+    if inside != faint(l.void, 0.0) {
+      if glow > 0.0 {
+        canvas.box(x + 4.0, y + 4.0, w, h, l.shade)
+      }
+      canvas.box(x, y, w, h, l.panel)
+    }
+    edge(x, y, w, h, c, color, 1.0, l)
+    return
+  }
   if glow > 0.0 {
-    cut(x, y, w, h, c)
+    cut(x, y, w, h, c, l)
     canvas.stroke(glow, faint(color, 0.05))
     canvas.stroke(glow * 0.6, faint(color, 0.07))
     canvas.stroke(glow * 0.3, faint(color, 0.1))
   }
-  cut(x, y, w, h, c)
+  cut(x, y, w, h, c, l)
   canvas.fill(inside)
-  edge(x, y, w, h, c, color, 1.0)
+  edge(x, y, w, h, c, color, 1.0, l)
 }
 
-fn edge(x: real, y: real, w: real, h: real, c: real, color: whole, thick: real) {
-  cut(x + 0.5, y + 0.5, w - 1.0, h - 1.0, c)
+fn edge(x: real, y: real, w: real, h: real, c: real, color: whole, thick: real, l: Look) {
+  if l.page > 0 {
+    cut(x + 1.25, y + 1.25, w - 2.5, h - 2.5, 0.0, l)
+    canvas.stroke(2.5, l.line)
+    return
+  }
+  cut(x + 0.5, y + 0.5, w - 1.0, h - 1.0, c, l)
   canvas.stroke(thick, canvas.linear(x, y, x + w, y + h, [color, faint(color, 0.2)]))
 }
 
 // Cut the corners off what was drawn as a full box.
-fn trim_corners(x: real, y: real, w: real, h: real, c: real, color: whole) {
+fn trim_corners(x: real, y: real, w: real, h: real, c: real, color: whole, l: Look) {
+  if l.page > 0 {
+    return
+  }
   canvas.triangle(x, y, x + c, y, x, y + c, color)
   canvas.triangle(x + w, y + h, x + w - c, y + h, x + w, y + h - c, color)
 }
 
-fn chip_width(words: text) -> real {
-  return wide(words, 12.0, 1, 2.0) + 30.0
+fn chip_width(words: text, l: Look) -> real {
+  return wide(words, 12.0, 1, 2.0, l) + 30.0
 }
 
 // A small button, 30 high.
-fn chip(words: text, x: real, y: real, on_: truth, color: whole) {
-  w = chip_width(words)
+fn chip(words: text, x: real, y: real, on_: truth, color: whole, l: Look) {
+  w = chip_width(words, l)
+  if l.page > 0 {
+    inside = l.panel
+    words_ = l.line
+    if on_ {
+      set inside = color
+      set words_ = l.void
+      if l.page == 1 {
+        set words_ = l.panel
+      }
+    } else if color == l.red {
+      set words_ = color
+    }
+    canvas.box(x, y, w, 30.0, inside)
+    cut(x + 1.0, y + 1.0, w - 2.0, 28.0, 0.0, l)
+    canvas.stroke(2.0, l.line)
+    say(words, x + 14.0, y + 7.0, 12.0, 1, 2.0, words_, l)
+    return
+  }
   if on_ {
-    cut(x, y, w, 30.0, 8.0)
+    cut(x, y, w, 30.0, 8.0, l)
     canvas.fill(color)
-    say(words, x + 14.0, y + 7.0, 12.0, 1, 2.0, void())
+    say(words, x + 14.0, y + 7.0, 12.0, 1, 2.0, l.void, l)
   } else {
-    cut(x + 0.5, y + 0.5, w - 1.0, 29.0, 8.0)
+    cut(x + 0.5, y + 0.5, w - 1.0, 29.0, 8.0, l)
     canvas.stroke(1.0, faint(color, 0.5))
-    say(words, x + 14.0, y + 7.0, 12.0, 1, 2.0, color)
+    say(words, x + 14.0, y + 7.0, 12.0, 1, 2.0, color, l)
   }
 }
 
 // The dancing bars on the song that's on.
-fn bars(x: real, y: real, size: real, time: real, playing: truth, color: whole) {
+fn bars(x: real, y: real, size: real, time: real, playing: truth, color: whole, l: Look) {
   w = size / 5.0
   for i in 0 to 2 {
     h = [0.3, 0.5, 0.35][i]
@@ -305,7 +461,11 @@ fn bars(x: real, y: real, size: real, time: real, playing: truth, color: whole) 
 
 // The round button that plays, in both colors.
 fn round_button(x: real, y: real, r: real, l: Look) {
-  canvas.glow(x, y + r * 0.2, r * 1.6, faint(l.one, 0.5))
+  if l.page == 0 {
+    canvas.glow(x, y + r * 0.2, r * 1.6, faint(l.one, 0.5))
+  } else {
+    canvas.circle(x + 3.0, y + 3.0, r, l.shade)
+  }
   canvas.circle(x, y, r, canvas.linear(x - r * 0.7, y - r * 0.7, x + r * 0.7, y + r * 0.7, [l.one, l.two]))
 }
 
@@ -315,12 +475,15 @@ fn round_button(x: real, y: real, r: real, l: Look) {
 fn planet(x: real, y: real, w: real, h: real, seed: whole, l: Look) {
   size = min(w, h)
   mix = to_real(seed / 7 mod 256) / 255.0
+  if l.page > 0 {
+    ink_record(x, y, w, h, mix, l)
+    return
+  }
   tilt = 50.0 * mix - 35.0
   ball = between(l.one, l.ink, mix)
   accent = between(l.ink, l.one, mix)
   white = canvas.color(255, 255, 255)
-  black = canvas.color(0, 0, 0)
-  canvas.box(x, y, w, h, canvas.linear(x, y, x + w, y + h, [hex(1708600), void()]))
+  canvas.box(x, y, w, h, canvas.linear(x, y, x + w, y + h, [l.hole, l.void]))
   for i in 0 to 13 {
     n = seed * 7919 + i * 104729
     big = i mod 5 == 0
@@ -336,9 +499,12 @@ fn planet(x: real, y: real, w: real, h: real, seed: whole, l: Look) {
     }
     canvas.circle(x + to_real(n mod 1000) / 1000.0 * w, y + to_real(n / 1000 mod 1000) / 1000.0 * h, max(0.35, size * r), faint(color, much))
   }
-  cx = x + w / 2.0
-  cy = y + h / 2.0
-  r = size * 0.24
+  neon_planet(x + w / 2.0, y + h / 2.0, size * 0.24, ball, accent, tilt, seed)
+}
+
+fn neon_planet(cx: real, cy: real, r: real, ball: whole, accent: whole, tilt: real, seed: whole) {
+  white = canvas.color(255, 255, 255)
+  black = canvas.color(0, 0, 0)
   canvas.circle(cx, cy, r * 1.75, canvas.radial(cx, cy, r * 1.75, [faint(ball, 0.42), faint(accent, 0.12), faint(accent, 0.0)]))
   half_ring(cx, cy, r, tilt, accent, ball, true)
   canvas.circle(cx, cy, r, canvas.radial(cx - r * 0.4, cy - r * 0.45, r * 1.7, [between(ball, white, 0.45), ball, between(ball, black, 0.55)]))
@@ -356,6 +522,30 @@ fn planet(x: real, y: real, w: real, h: real, seed: whole, l: Look) {
   canvas.ring(cx, cy, r * 1.08, r * 0.08, faint(accent, 0.25))
   canvas.ring(cx, cy, r, max(0.5, r * 0.03), faint(between(accent, white, 0.3), 0.75))
   half_ring(cx, cy, r, tilt, accent, ball, false)
+}
+
+// On paper, it's a record on dots instead.
+fn ink_record(x: real, y: real, w: real, h: real, mix: real, l: Look) {
+  size = min(w, h)
+  canvas.box(x, y, w, h, l.panel)
+  step = max(6.0, size / 12.0)
+  row = 0
+  while to_real(row) * step <= h {
+    dx = to_real(row mod 2) * step / 2.0
+    while dx <= w {
+      canvas.circle(x + dx, y + to_real(row) * step, step * 0.18, faint(l.line, 0.5))
+      set dx = dx + step
+    }
+    set row = row + 1
+  }
+  cx = x + w / 2.0
+  cy = y + h / 2.0
+  r = size * 0.38
+  canvas.circle(cx, cy, r, l.panel)
+  canvas.ring(cx, cy, r, size * 0.035, l.line)
+  canvas.ring(cx, cy, r * 0.68, size * 0.015, faint(l.line, 0.6))
+  canvas.circle(cx, cy, r * (0.26 + 0.08 * mix), l.one)
+  canvas.circle(cx, cy, r * 0.06, l.line)
 }
 
 // Part of a ball between two heights, turned by some degrees.
@@ -415,12 +605,12 @@ fn half_ring(cx: real, cy: real, r: real, tilt: real, accent: whole, ball: whole
   }
 }
 
-fn empty_page(sign: text, title: text, words: text, x: real, y: real, color: whole) {
-  say_middle(sign, x, y, 52.0, 1, 0.0, faint(color, 0.85))
-  say_middle(title, x, y + 84.0, 15.0, 1, 2.0, high())
+fn empty_page(sign: text, title: text, words: text, x: real, y: real, color: whole, l: Look) {
+  say_middle(sign, x, y, 52.0, 1, 0.0, faint(color, 0.85), l)
+  say_middle(title, x, y + 84.0, 15.0, 1, 2.0, l.high, l)
   at = y + 114.0
-  for row in rows_of(words, 13.0, 2, 300.0, 5) {
-    say_middle(row, x, at, 13.0, 2, 0.0, low())
+  for row in rows_of(words, 13.0, 2, 300.0, 5, l) {
+    say_middle(row, x, at, 13.0, 2, 0.0, l.low, l)
     set at = at + 19.0
   }
 }
