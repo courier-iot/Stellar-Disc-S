@@ -1,0 +1,117 @@
+// Videos: which ones there are, which of them count as music, and their subtitles.
+
+dock canvas, files, videos
+
+shape Clip {
+  id: whole
+  // The number that the player knows it by, for only hearing it.
+  song: whole
+  title: text
+  // The name of its folder, and of its file.
+  folder: text
+  file: text
+  seconds: real
+  added: whole
+}
+
+// How Uplink gets videos: "mp4" or "mkv", the most rows of dots or 0, and subtitles. In a file
+// of its own, so that older ones stay readable.
+shape Film {
+  // Whether Autopilot gets videos.
+  on_: truth
+  high: whole
+  subtitles: truth
+  languages: text
+}
+
+// Something that plays right from a site, without being kept.
+shape Feed {
+  address: text
+  title: text
+  artist: text
+  seconds: whole
+  page: text
+  film: truth
+  picture: text
+}
+
+fn plain_film() -> Film {
+  return Film { on_ = false, high = 1080, subtitles = true, languages = "en.*" }
+}
+
+// Videos from Uplink always count as music, and others once you say so: "v" and the number for
+// one, "f" and the name for a whole folder.
+fn from_uplink(folder: text) -> truth {
+  return folder == "Stellar Disc S" or folder == "Stellar Disc"
+}
+
+fn is_music(c: Clip, marks: list of text) -> truth {
+  return from_uplink(c.folder) or has(marks, "v{c.id}") or has(marks, "f{c.folder}")
+}
+
+fn all_clips() -> list of Clip {
+  found = [] of Clip
+  for id in videos.all() {
+    file = videos.name(id)
+    title = file
+    bits = split(file, ".")
+    if length(bits) > 1 and length(bits[length(bits) - 1]) < 5 {
+      set title = part(file, 0, length(file) - length(bits[length(bits) - 1]) - 1)
+    }
+    add Clip {
+      id = id,
+      song = videos.song(id),
+      title = known(title, "Unknown signal"),
+      folder = videos.album(id),
+      file = file,
+      seconds = videos.seconds(id),
+      added = videos.time(id),
+    } to found
+  }
+  return found
+}
+
+// The subtitles that came with a video from Uplink, or "".
+fn subtitles_of(file: text) -> text {
+  return files.read("subs/{file}.vtt") else ""
+}
+
+// Which of the files that yt-dlp left has the subtitles for a video, the best first: "x.en.vtt"
+// for "x.mp4".
+fn best_subtitles(all: list of text, file: text) -> text {
+  bits = split(file, ".")
+  stem = part(file, 0, length(file) - length(bits[length(bits) - 1]))
+  best = ""
+  for one in all {
+    if starts(one, stem) and (ends(one, ".vtt") or ends(one, ".srt")) {
+      if best == "" or length(one) < length(best) {
+        set best = one
+      }
+    }
+  }
+  return best
+}
+
+// "1:02:33" in the corner of a picture, and the picture filling its place.
+fn draw_clip(c: Clip, picture: whole, x: real, y: real, w: real, l: Look) {
+  high_ = (w - 12.0) * 9.0 / 16.0
+  glass(x, y, w, high_ + 56.0, 14.0, faint(l.one, 0.45), 0.0, faint(l.panel, 0.8), l)
+  canvas.box(x + 6.0, y + 6.0, w - 12.0, high_, faint(l.hole, 0.8))
+  if picture != 0 {
+    wide_ = to_real(canvas.picture_width(picture))
+    tall = to_real(canvas.picture_height(picture))
+    scale = min((w - 12.0) / max(1.0, wide_), high_ / max(1.0, tall))
+    canvas.picture(picture, x + w / 2.0 - wide_ * scale / 2.0, y + 6.0 + high_ / 2.0 - tall * scale / 2.0, wide_ * scale, tall * scale)
+  } else {
+    icon("play_arrow", x + w / 2.0 - 16.0, y + 6.0 + high_ / 2.0 - 16.0, 32.0, faint(l.one, 0.5))
+  }
+  t = clock_text(c.seconds)
+  tw = wide(t, 10.0, 0, 0.0, l) + 8.0
+  canvas.box(x + w - 10.0 - tw, y + high_ - 12.0, tw, 16.0, faint(l.void, 0.75))
+  say(t, x + w - 6.0 - tw, y + high_ - 10.0, 10.0, 0, 0.0, l.high, l)
+  cy = y + high_ + 11.0
+  for row in rows_of(c.title, 13.0, 3, w - 16.0, 2, l) {
+    say(row, x + 8.0, cy, 13.0, 3, 0.2, l.high, l)
+    set cy = cy + 18.0
+  }
+}

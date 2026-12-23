@@ -93,16 +93,29 @@ fn on_phone() -> truth {
 }
 
 // Everything shorter than five seconds isn't a song.
-fn all_songs(hidden: list of text, edits: table of text to Edit) -> list of Song {
+// 'marks' says which videos count as music.
+fn all_songs(hidden: list of text, edits: table of text to Edit, marks: list of text) -> list of Song {
   found = [] of Song
   phone_ = on_phone()
-  for id in music.songs() {
+  every = music.songs()
+  films = table of whole to Clip
+  for c in all_clips() {
+    if is_music(c, marks) {
+      add c.song to every
+      set films[c.song] = c
+    }
+  }
+  for id in every {
     seconds = music.seconds(id)
     if seconds < 5.0 {
       skip
     }
     path = replace(music.file(id), "\\", "/")
     title = known(music.title(id), "")
+    if has(films, id) {
+      set path = "Movies/{films[id].folder}/{films[id].file}"
+      set title = films[id].title
+    }
     artist = known(music.artist(id), "")
     // Without tags, a file is often called "artist - title", with a number in front.
     if artist == "" {
@@ -119,6 +132,9 @@ fn all_songs(hidden: list of text, edits: table of text to Edit) -> list of Song
     set title = known(title, "Unknown signal")
     set artist = known(artist, "Unknown artist")
     album = known(music.album(id), "Unknown album")
+    if has(films, id) {
+      set album = "Unknown album"
+    }
     bits = split(path, "/")
     folder = ""
     if length(bits) > 1 {

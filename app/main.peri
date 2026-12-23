@@ -9,7 +9,8 @@
 // backup.peri  backups, .m3u files and statistics
 // tunes.peri   the library, its groups and your taste
 // lyrics.peri  finding lyrics and reading them
-// uplink.peri  getting songs from links
+// uplink.peri  getting songs and videos from links
+// films.peri   videos
 // radio.peri   stations, and where to find them
 // swap.peri    playlists from one device to another
 // icons.peri   Google's Material icons as curves
@@ -21,12 +22,13 @@ use "backup.peri"
 use "tunes.peri"
 use "lyrics.peri"
 use "uplink.peri"
+use "films.peri"
 use "radio.peri"
 use "swap.peri"
 use "rack.peri"
 use "face.peri"
 use "icons.peri"
-dock camera, canvas, clock, codes, dice, files, fx, music, near, page, phone, portal, vault, web, widget
+dock camera, canvas, clock, codes, dice, files, fx, music, near, page, phone, portal, vault, videos, web, widget
 
 // A part of the screen that can be touched. 'what' says what it does, and 'n' with what.
 shape Zone {
@@ -99,6 +101,23 @@ body Disc {
   own_pins = [] of text
   mixes = [] of Group
   hidden_folders = [] of text
+  // Videos: all of them, those that the search leaves, which ones count as music, and pictures
+  // of them by their number.
+  clips = [] of Clip
+  films = [] of Clip
+  marks = [] of text
+  stills = table of whole to whole
+  film = plain_film()
+  held_clip = -1
+  // What is watched: a list of videos and which one, or a song by its key, whose sound goes on
+  // when the video closes.
+  watching = [] of Clip
+  watch_at = 0
+  watch_song = ""
+  // A live feed is on its way, why the last one didn't work, and the page that it comes from.
+  feeding = false
+  feed_trouble = ""
+  feed_page = ""
   // What is played.
   queue = [] of whole
   before = [] of whole
@@ -271,6 +290,7 @@ body Disc {
   landing = [] of Cargo
   tries = 0
   emits order(what: Order)
+  emits want_feed(what: Order)
   emits stop_job(id: text)
   emits clear_jobs()
   emits power()
@@ -375,7 +395,7 @@ body Disc {
     if settings.page == "library" {
       set shown_page = "library"
     }
-    set tab = max(0, min(4, settings.tab))
+    set tab = max(0, min(5, settings.tab))
     if settings.sort == "NEWEST" or settings.sort == "ARTIST" {
       set order = settings.sort
     }
@@ -409,6 +429,8 @@ body Disc {
     set lists = read list of Playlist from files.read("playlists.json") else [] of Playlist
     set own_pins = read_list("pinned_lists.json")
     set hidden_folders = read_list("hidden_folders.json")
+    set marks = read_list("music_videos.json")
+    set film = read Film from files.read("film.json") else film
     set rack = read Rack from files.read("rack.json") else rack
     set sounds = read list of Sound from files.read("sounds.json") else [] of Sound
     set speed = max(0.5, min(2.0, rack.speed))
@@ -445,6 +467,13 @@ body Disc {
   // Get the songs, and keep the queue as it was if some are new or gone.
   on load() {
     now = music.songs()
+    set clips = all_clips()
+    for c in clips {
+      if is_music(c, marks) {
+        add c.song to now
+      }
+    }
+    send self.sift_clips()
     if loaded and now == ids {
       return
     }
@@ -454,7 +483,7 @@ body Disc {
       set current = songs[queue[at]].key
     }
     set ids = now
-    set songs = all_songs(hidden_folders, edits)
+    set songs = all_songs(hidden_folders, edits, marks)
     set index = table of text to whole
     for n in 0 to length(songs) - 1 {
       set index[songs[n].key] = n
@@ -518,6 +547,242 @@ body Disc {
     send self.count_files()
     send self.sift()
     send self.pick()
+  }
+
+  // The videos that fit the search, without those in hidden folders.
+  on sift_clips() {
+    q = lower(trim(query))
+    found = [] of Clip
+    for c in clips {
+      if (q == "" or has(lower(c.title), q)) and not has(hidden_folders, "Movies/{c.folder}") {
+        add c to found
+      }
+    }
+    set films = found
+    if held_clip >= length(films) {
+      set held_clip = -1
+      if sheet == "clip" {
+        set sheet = ""
+      }
+    }
+  }
+
+  // Watch the one at watch_at. The music waits meanwhile.
+  on watch() {
+    if watch_at < 0 or watch_at >= length(watching) {
+      return
+    }
+    c = watching[watch_at]
+    artist = c.folder
+    title = c.title
+    if watch_song != "" and has(index, watch_song) {
+      s = songs[index[watch_song]]
+      set title = s.title
+      set artist = s.artist
+    }
+    videos.title(title, artist)
+    videos.colors(l.one, l.two)
+    videos.neighbors(watch_at > 0, watch_at + 1 < length(watching))
+    videos.subtitles(subtitles_of(c.file))
+    videos.watch(c.id)
+  }
+
+  on watch_these(list_: list of Clip, n: whole) {
+    set watching = list_
+    set watch_at = n
+    set watch_song = ""
+    videos.begin_at(0.0)
+    if on_radio and music.playing() {
+      music.pause()
+    }
+    send self.watch()
+  }
+
+  // The song in the player is a video: go on watching where the sound is.
+  on watch_this() {
+    if at < 0 or at >= length(queue) {
+      return
+    }
+    s = songs[queue[at]]
+    for c in clips {
+      if c.song == s.id {
+        set watching = [c]
+        set watch_at = 0
+        set watch_song = s.key
+        place = begin_at
+        if not waiting {
+          set place = music.position()
+        }
+        videos.begin_at(place)
+        send self.watch()
+        return
+      }
+    }
+  }
+
+  // Someone wants the next video or the one before, or this one ended.
+  on turned(way: whole) {
+    place = watch_at + way
+    if place >= 0 and place < length(watching) {
+      set watch_at = place
+      set watch_song = ""
+      videos.begin_at(0.0)
+      send self.watch()
+    }
+  }
+
+  // Back from watching: the sound of a song goes on from there.
+  on film_closed() {
+    if watch_song != "" and at >= 0 and at < length(queue) and not on_radio {
+      if songs[queue[at]].key == watch_song {
+        place = videos.place()
+        if place > songs[queue[at]].seconds - 2.0 {
+          send self.finished()
+        } else {
+          send self.start(place, true)
+        }
+      }
+    }
+    set watch_song = ""
+    set watching = [] of Clip
+  }
+
+  on may_watch(yes: truth) {
+    if yes {
+      send self.load()
+    } else {
+      set news = "Without that, only Stellar Disc's own videos are shown"
+      set news_left = 3.0
+    }
+  }
+
+  // Count one video as music, or its whole folder.
+  on mark(what: text) {
+    left = [] of text
+    for m in marks {
+      if m != what {
+        add m to left
+      }
+    }
+    set news = "No longer counts as music"
+    if length(left) == length(marks) {
+      add what to left
+      set news = "Counts as music now"
+    }
+    set news_left = 2.0
+    set marks = left
+    keep("music_videos.json", to_json(marks))
+    set sheet = ""
+    set ids = [] of whole
+    send self.load()
+  }
+
+  on act_films(what: text, n: whole) {
+    if what == "clip" and n < length(films) {
+      if searching {
+        set searching = false
+        phone.keyboard(false)
+      }
+      send self.watch_these(films, n)
+    } else if what == "see videos" {
+      videos.ask()
+    } else if what == "watch" {
+      send self.watch_this()
+    } else if held_clip >= 0 and held_clip < length(films) and starts(what, "clip ") {
+      c = films[held_clip]
+      if what == "clip watch" {
+        set sheet = ""
+        send self.watch_these(films, held_clip)
+      } else if what == "clip listen" {
+        set sheet = ""
+        for k in 0 to length(songs) - 1 {
+          if songs[k].id == c.song {
+            send self.play_song(k)
+          }
+        }
+      } else if what == "clip mark" {
+        send self.mark("v{c.id}")
+      } else if what == "clip folder" {
+        send self.mark("f{c.folder}")
+      } else if what == "clip delete" {
+        music.remove(c.song)
+        set sheet = ""
+      }
+    } else if what == "film" {
+      set film.on_ = n == 1
+      keep("film.json", to_json(film))
+    } else if what == "film high" {
+      set film.high = n
+      keep("film.json", to_json(film))
+    } else if what == "film subtitles" {
+      set film.subtitles = not film.subtitles
+      keep("film.json", to_json(film))
+    } else if what == "film languages" {
+      set typed_in["languages"] = film.languages
+      set typing = "languages"
+      phone.keyboard(true)
+    } else if what == "feed" {
+      link_ = link_in(address)
+      if link_ != "" and not feeding {
+        set feeding = true
+        set feed_trouble = ""
+        emit want_feed(self_order(link_, more_, film))
+      }
+    } else if what == "keep feed" and feed_page != "" {
+      w = self_order(feed_page, more_, film)
+      if is_film(w.format) {
+        set w = self_order(feed_page, more_, plain_film())
+        if is_film(w.format) {
+          set w.format = "mp3"
+          set w.kbps = 320
+        }
+      }
+      emit order(w)
+      set news = "On its way to your library"
+      set news_left = 2.0
+    }
+  }
+
+  // Something to hear or watch right from a site.
+  on feed_is(f: Feed) {
+    set feeding = false
+    set feed_page = f.page
+    if f.film {
+      set watching = [] of Clip
+      set watch_song = ""
+      if music.playing() {
+        send self.note_heard(false)
+      }
+      videos.title(f.title, f.artist)
+      videos.colors(l.one, l.two)
+      videos.neighbors(false, false)
+      videos.subtitles("")
+      videos.begin_at(0.0)
+      videos.open(f.address)
+    } else {
+      s = no_station()
+      set s.id = "feed"
+      if (logos["feed"] else 0) != 0 {
+        canvas.forget(logos["feed"])
+      }
+      if has(logos, "feed") {
+        remove logos["feed"]
+      }
+      files.remove(logo_file("feed")) else { }
+      set s.name = f.title
+      set s.address = f.address
+      set s.source = "Live feed"
+      set s.home = f.page
+      set s.logo = f.picture
+      set s.about = f.artist
+      set open = true
+      send self.tune(s, [s])
+    }
+  }
+
+  on no_feed(why: text) {
+    set feeding = false
+    set feed_trouble = why
   }
 
   // Uplink remembers where its files came from, for as long as they're here.
@@ -795,7 +1060,11 @@ body Disc {
     }
     music.background(true)
     music.radio(s.address)
-    music.label(s.name, "Radio")
+    if s.source == "Live feed" {
+      music.label(s.name, s.about)
+    } else {
+      music.label(s.name, "Radio")
+    }
     send self.buttons()
     fresh_ = [s]
     for other in last_stations {
@@ -803,9 +1072,12 @@ body Disc {
         add other to fresh_
       }
     }
-    set last_stations = fresh_
-    keep("radio_last.json", to_json(last_stations))
-    emit played_station(s)
+    if s.source != "Live feed" {
+      // The address of a feed only works for some hours.
+      set last_stations = fresh_
+      keep("radio_last.json", to_json(last_stations))
+      emit played_station(s)
+    }
     send self.want_logo(s)
     send self.show_logo()
     send self.save_queue()
@@ -976,6 +1248,10 @@ body Disc {
 
   // Something changed in a field, or someone pressed Enter in it.
   on edited() {
+    if typing == "languages" {
+      set film.languages = typed_in["languages"] else ""
+      keep("film.json", to_json(film))
+    }
     if typing == "station" {
       clock.ring("look", 0.45)
     }
@@ -1679,6 +1955,7 @@ body Disc {
 
   on act_uplink(what: text, n: whole) {
     send self.act_config(what, n)
+    send self.act_films(what, n)
     send self.act_edit(what, n)
     send self.act_backup(what)
     if what != "address" and typing == "address" {
@@ -1703,6 +1980,7 @@ body Disc {
       }
     } else if what == "clear address" {
       set address = ""
+      set feed_trouble = ""
     } else if what == "whole" {
       set whole_list = n == 1
     } else if what == "manual" {
@@ -1710,7 +1988,7 @@ body Disc {
     } else if what == "quality" {
       set more_.quality = n
     } else if what == "format" {
-      set more_.format = ["mp3", "m4a", "opus", "best"][n]
+      set more_.format = ["mp3", "m4a", "opus", "best", "mp4", "mkv"][n]
     } else if what == "kbps" {
       set more_.kbps = n
     } else if what == "skip" {
@@ -1779,23 +2057,10 @@ body Disc {
     if link_ == "" {
       return
     }
-    w = Order {
-      id = "{clock.now()}{dice.roll(100, 999)}",
-      address = link_,
-      format = more_.format,
-      kbps = more_.kbps,
-      whole_list = whole_list,
-      target = target,
-      play = more_.play,
-      skip_known = more_.skip_known,
-    }
-    if not more_.manual {
-      set w.format = ["m4a", "mp3", "mp3"][more_.quality]
-      set w.kbps = [320, 192, 96][more_.quality]
-      set w.skip_known = true
-    } else if w.format == "best" {
-      set w.kbps = 0
-    }
+    w = self_order(link_, more_, film)
+    set w.whole_list = whole_list
+    set w.target = target
+    set w.play = more_.play
     emit order(w)
     set address = ""
     // Show what's on its way.
@@ -1850,6 +2115,7 @@ body Disc {
 
   // What the library shows, after a search or another order.
   on sift() {
+    send self.sift_clips()
     q = lower(trim(query))
     found = [] of whole
     for n in 0 to length(songs) - 1 {
@@ -2724,7 +2990,7 @@ body Disc {
       return
     }
     s = songs[queue[at]]
-    if again or has(edits, s.key) {
+    if again or has(edits, s.key) or s.id >= 1125899906842624 {
       music.label(s.title, s.artist)
     }
     if has(covers, s.art) {
@@ -2754,7 +3020,7 @@ body Disc {
 
   on write_backup() {
     version_ = trim(files.packed("version.txt") else "")
-    words = backup_text(all_songs([] of text, edits), version_, clock.now())
+    words = backup_text(all_songs([] of text, edits, marks), version_, clock.now())
     files.save("backup.json", words) else {
       set news = "There's no room for the backup"
       set news_left = 3.0
@@ -2808,7 +3074,7 @@ body Disc {
   }
 
   on put_back_now(data: Json) {
-    words = put_back(data, all_songs([] of text, edits), clock.now())
+    words = put_back(data, all_songs([] of text, edits, marks), clock.now())
     send self.read_all()
     send self.after_return(words)
   }
@@ -3551,6 +3817,11 @@ body Disc {
       set sheet_song = n
       set scrolls["sheet"] = 0.0
       set sheet = "song"
+    } else if what == "clip" and n < length(films) {
+      phone.buzz(0.03)
+      set held_clip = n
+      set scrolls["sheet"] = 0.0
+      set sheet = "clip"
     } else if what == "station" {
       list_ = self_dial(dial, in_reach, loved_stations, my_stations, last_stations)
       if n < length(list_) {
@@ -4163,7 +4434,7 @@ body Disc {
       set held = held + seconds
       if held > 0.45 {
         z = zone_at(zones, start_x, start_y)
-        if z.what == "song" or z.what == "pick" or z.what == "hero" or z.what == "hero play" or z.what == "disc" or z.what == "station" {
+        if z.what == "song" or z.what == "pick" or z.what == "hero" or z.what == "hero play" or z.what == "disc" or z.what == "station" or z.what == "clip" {
           set dragged = "held"
           send self.hold(z.what, z.n)
         }
@@ -4718,6 +4989,9 @@ body Disc {
     icon("dashboard", 16.0, 20.0, 24.0, l.one)
     neon("STELLAR//DISC", 52.0, 10.0, 22.0, w, l.one, l)
     line_ = "{length(songs)} TRACKS"
+    if length(clips) > 0 {
+      set line_ = "{line_} · {length(clips)} VIDEOS"
+    }
     say(line_, 52.0, 40.0, 11.0, 0, 2.0, l.low, l)
     icon("settings", w - 40.0, 20.0, 24.0, l.low)
     icon("cloud_download", w - 88.0, 20.0, 24.0, l.one)
@@ -4743,8 +5017,13 @@ body Disc {
     }
     set y = 122.0
     x = 16.0 - (scrolls["tabs"] else 0.0)
-    names = ["SONGS", "ALBUMS", "ARTISTS", "FOLDERS", "PLAYLISTS"]
-    for i in 0 to 4 {
+    names = ["SONGS", "ALBUMS", "ARTISTS", "FOLDERS", "PLAYLISTS", "VIDEOS"]
+    tabs_ = [0, 1, 2, 3, 5, 4]
+    if not on_phone() {
+      // Only phones show videos.
+      set tabs_ = [0, 1, 2, 3, 4]
+    }
+    for i in tabs_ {
       wide_ = chip_width(names[i], l)
       chip(names[i], x, y, tab == i, l.one, l)
       add Zone { x = x, y = y - 6.0, w = wide_, h = 42.0, what = "tab", n = i } to making
@@ -4767,7 +5046,9 @@ body Disc {
     }
     set making = [] of Zone
     canvas.only(0.0, y, w, bottom - y)
-    if length(songs) == 0 {
+    if tab == 5 {
+      send self.draw_films(w, y, bottom)
+    } else if length(songs) == 0 {
       empty_page("◎", "NO SIGNALS FOUND", "Put music files in your Music folder, or pull some in with Uplink.", w / 2.0, y + 40.0, l.one, l)
     } else if tab == 0 {
       send self.draw_songs(w, y, bottom)
@@ -4910,6 +5191,68 @@ body Disc {
     }
     rows = (length(albums) + columns - 1) / columns
     set limits["albums"] = max(0.0, 20.0 + to_real(rows) * step - (bottom - top))
+  }
+
+  // The videos, newest first.
+  on draw_films(w: real, top: real, bottom: real) {
+    y = top + 12.0 - (scrolls["films"] else 0.0)
+    start = y
+    if not videos.allowed() {
+      rows = rows_of("Allow video access to see every video on your phone.", 12.0, 2, w - 60.0, 3, l)
+      tall = 88.0 + to_real(length(rows)) * 16.0
+      glass(16.0, y, w - 32.0, tall, 14.0, faint(l.one, 0.6), 0.0, faint(l.panel, 0.85), l)
+      say_fit("Showing Stellar Disc's own videos only.", 30.0, y + 12.0, 14.0, 3, 0.2, w - 60.0, l.high, l)
+      cy = y + 34.0
+      for row in rows {
+        say(row, 30.0, cy, 12.0, 2, 0.2, l.low, l)
+        set cy = cy + 16.0
+      }
+      chip("ALLOW VIDEO ACCESS", 30.0, cy + 8.0, false, l.one, l)
+      add Zone {
+        x = 30.0,
+        y = cy + 2.0,
+        w = chip_width("ALLOW VIDEO ACCESS", l),
+        h = 42.0,
+        what = "see videos",
+        n = 0,
+      } to making
+      set y = y + tall + 12.0
+    }
+    if length(films) == 0 {
+      if query != "" {
+        empty_page("✧", "NO SIGNAL", "Nothing here sounds like \"{query}\".", w / 2.0, y + 24.0, l.one, l)
+      } else {
+        empty_page("▶", "NO VIDEOS YET", "Pull some in with Uplink as MP4 or MKV.", w / 2.0, y + 24.0, l.one, l)
+      }
+    }
+    columns = max(2, floor((w - 20.0) / 172.0))
+    side = (w - 32.0 - to_real(columns - 1) * 12.0) / to_real(columns)
+    step = (side - 12.0) * 9.0 / 16.0 + 68.0
+    // Getting a picture takes a moment, so only one at a time.
+    fresh = 0
+    if length(stills) > 100 {
+      set stills = table of whole to whole
+    }
+    for i in 0 to length(films) - 1 {
+      ry = y + to_real(i / columns) * step
+      if ry > bottom {
+        stop
+      }
+      if ry + step < top {
+        skip
+      }
+      c = films[i]
+      x = 16.0 + to_real(i mod columns) * (side + 12.0)
+      if not has(stills, c.id) and fresh == 0 {
+        set stills[c.id] = videos.small(c.id)
+        set fresh = 1
+      }
+      picture = stills[c.id] else 0
+      draw_clip(c, picture, x, ry, side, l)
+      add Zone { x = x, y = ry, w = side, h = step - 12.0, what = "clip", n = i } to making
+    }
+    rows_ = (length(films) + columns - 1) / columns
+    set limits["films"] = max(0.0, y - start + to_real(rows_) * step + 24.0 - (bottom - top))
   }
 
   on draw_groups(list_: list of Group, what: text, where: text, w: real, top: real, bottom: real) {
@@ -5379,9 +5722,17 @@ body Disc {
       set clear_ = "◑ CLEAR VIEW"
     }
     // The clear view only is about the disc, so it makes room while the lyrics are there.
+    watched = s.id >= 1125899906842624
+    watch_ = "▶ WATCH"
+    if not watched {
+      set watch_ = ""
+    }
     widths = chip_width("LYRICS", l) + chip_width(sleeping, l) + 22.0 + chip_width(pace, l) + 16.0
     if not singing {
       set widths = widths + chip_width(clear_, l) + 8.0
+    }
+    if watched {
+      set widths = widths + chip_width(watch_, l) + 8.0
     }
     set limits["chips"] = max(0.0, widths - room)
     x = middle - widths / 2.0
@@ -5389,6 +5740,18 @@ body Disc {
       set x = left - (scrolls["chips"] else 0.0)
     }
     canvas.only(left, y - 4.0, room, 40.0)
+    if watched {
+      chip(watch_, x, y, false, l.one, l)
+      add Zone {
+        x = x,
+        y = y - 6.0,
+        w = chip_width(watch_, l),
+        h = 42.0,
+        what = "watch",
+        n = 0,
+      } to making
+      set x = x + chip_width(watch_, l) + 8.0
+    }
     if not singing {
       chip(clear_, x, y, clear, l.one, l)
       add Zone {
@@ -5768,7 +6131,20 @@ body Disc {
     acts = [] of text
     numbers = [] of whole
     lit = 0
+    seen_ = is_film(more_.format)
     if not more_.manual {
+      set seen_ = film.on_
+      if on_phone() {
+        label("SIGNAL TYPE", y, l)
+        set y = y + 22.0
+        if film.on_ {
+          set lit = 1
+        }
+        for z in chip_zones(["♪ AUDIO", "▶ VIDEO"], "film", [0, 1], 16.0, y, room, l) {
+          add z to making
+        }
+        set y = y + chips_at(["♪ AUDIO", "▶ VIDEO"], lit, 16.0, y, room, l) + 12.0
+      }
       label("SIGNAL STRENGTH", y, l)
       set y = y + 22.0
       set y = y + chips_at(["★ BEST", "BALANCED", "DATA SAVER"], more_.quality, 16.0, y, room, l)
@@ -5780,18 +6156,29 @@ body Disc {
         "Plays on anything, even old car stereos. About 6 MB a song.",
         "Light on storage and data. About 3 MB a song.",
       ][more_.quality]
+      if film.on_ {
+        set t = [
+          "Full HD (1080p). Roughly 100–200 MB per 10 minutes.",
+          "HD (720p). Roughly 50–90 MB per 10 minutes.",
+          "480p. Roughly 25–45 MB per 10 minutes.",
+        ][more_.quality]
+      }
       say_fit(t, 16.0, y, 12.0, 2, 0.3, room, l.ink, l)
       set y = y + 34.0
     } else {
-      label("AUDIO FORMAT", y, l)
+      label("SIGNAL FORMAT", y, l)
       set y = y + 22.0
-      set choices = ["MP3", "M4A", "OPUS", "ORIGINAL"]
-      for i in 0 to 3 {
-        if more_.format == ["mp3", "m4a", "opus", "best"][i] {
+      set choices = ["MP3", "M4A", "OPUS", "ORIGINAL", "MP4", "MKV · BEST"]
+      if not on_phone() {
+        // Only phones keep and show videos.
+        set choices = ["MP3", "M4A", "OPUS", "ORIGINAL"]
+      }
+      for i in 0 to length(choices) - 1 {
+        if more_.format == ["mp3", "m4a", "opus", "best", "mp4", "mkv"][i] {
           set lit = i
         }
       }
-      for z in chip_zones(choices, "format", [0, 1, 2, 3], 16.0, y, room, l) {
+      for z in chip_zones(choices, "format", [0, 1, 2, 3, 4, 5], 16.0, y, room, l) {
         add z to making
       }
       set y = y + chips_at(choices, lit, 16.0, y, room, l)
@@ -5800,10 +6187,27 @@ body Disc {
         "AAC audio. Often the original on YouTube, so no quality lost.",
         "Small files, great quality. Without a cover in the file.",
         "Best audio stream exactly as the site serves it.",
+        "H.264 video in MP4. Plays on almost anything.",
+        "Highest quality streams (VP9/AV1 + Opus) in MKV. Older phones may struggle.",
       ][lit]
       say_fit(t, 16.0, y, 12.0, 2, 0.3, room, l.ink, l)
       set y = y + 34.0
-      if more_.format != "best" {
+      if seen_ {
+        label("MAX RESOLUTION", y, l)
+        set y = y + 22.0
+        set lit = -1
+        highs = [2160, 1440, 1080, 720, 480, 0]
+        for i in 0 to 5 {
+          if film.high == highs[i] {
+            set lit = i
+          }
+        }
+        set choices = ["4K", "1440P", "1080P", "720P", "480P", "ANY"]
+        for z in chip_zones(choices, "film high", highs, 16.0, y, room, l) {
+          add z to making
+        }
+        set y = y + chips_at(choices, lit, 16.0, y, room, l) + 12.0
+      } else if more_.format != "best" {
         label("BITRATE", y, l)
         set y = y + 22.0
         set lit = -1
@@ -5818,10 +6222,29 @@ body Disc {
         set y = y + chips_at(["320K", "256K", "192K", "128K"], lit, 16.0, y, room, l) + 12.0
       }
     }
+    if seen_ {
+      switch_row("Subtitles", "The site's subtitles, or auto-captions if that's all there is", film.subtitles, y, w, l)
+      add Zone { x = 0.0, y = y, w = w, h = 56.0, what = "film subtitles", n = 0 } to making
+      set y = y + 74.0
+      if film.subtitles and more_.manual {
+        set y = y - 8.0
+        words = film.languages
+        if typing == "languages" {
+          set words = typed_in["languages"] else ""
+        }
+        input(words, "Languages, e.g. en.*,es", typing == "languages", 16.0, y, room, time, l)
+        add Zone { x = 16.0, y = y, w = room, h = 42.0, what = "film languages", n = 0 } to making
+        set y = y + 58.0
+      }
+    }
     // Where it goes.
     label("DOCK IT IN", y, l)
     set y = y + 22.0
-    say("✓ LIBRARY · Music/Stellar Disc S", 16.0, y, 12.0, 1, 0.5, l.one, l)
+    dock_ = "Music"
+    if seen_ {
+      set dock_ = "Movies"
+    }
+    say("✓ LIBRARY · {dock_}/Stellar Disc S", 16.0, y, 12.0, 1, 0.5, l.one, l)
     set y = y + 28.0
     set choices = ["NO PLAYLIST"]
     set numbers = [-1]
@@ -5867,8 +6290,33 @@ body Disc {
       say_middle("TRANSMIT ▶", w / 2.0, y + 18.0, 15.0, 1, 4.0, l.low, l)
     }
     set y = y + 66.0
-    say_fit("Only beam down what you have the rights to.", 16.0, y, 11.0, 2, 0.3, room, l.low, l)
-    set y = y + 36.0
+    color_ = l.two
+    if link_in(address) == "" {
+      set color_ = l.low
+    }
+    glass(16.0, y, room, 56.0, 14.0, faint(color_, 0.7), 0.0, faint(l.panel, 0.7), l)
+    if feeding {
+      say_middle("TUNING IN…", w / 2.0, y + 19.0, 14.0, 1, 3.0, color_, l)
+    } else {
+      say_middle("▶ LIVE FEED", w / 2.0, y + 11.0, 14.0, 1, 3.0, color_, l)
+      say_middle("PLAY WITHOUT SAVING", w / 2.0, y + 33.0, 10.0, 0, 1.5, faint(color_, 0.7), l)
+    }
+    if link_in(address) != "" {
+      add Zone { x = 16.0, y = y, w = room, h = 56.0, what = "feed", n = 0 } to making
+    }
+    set y = y + 66.0
+    if feed_trouble != "" {
+      for row in rows_of(feed_trouble, 12.0, 2, room, 3, l) {
+        say(row, 16.0, y, 12.0, 2, 0.2, l.red, l)
+        set y = y + 17.0
+      }
+      set y = y + 4.0
+    }
+    for row in rows_of("Live feeds may be lower quality than a download. Only beam down what you have the rights to.", 11.0, 2, room - 16.0, 2, l) {
+      say(row, 16.0, y, 11.0, 2, 0.3, l.low, l)
+      set y = y + 16.0
+    }
+    set y = y + 18.0
     // What is on its way.
     set jobs_at = y + (scrolls["uplink"] else 0.0) - top
     if length(jobs) == 0 {
@@ -6031,6 +6479,9 @@ body Disc {
     if title == "" {
       set title = air.name
       set under = about_station(air)
+      if air.source == "Live feed" {
+        set under = air.about
+      }
     }
     long = wide(title, 22.0, 4, 0.3, l)
     if long <= room {
@@ -6053,6 +6504,9 @@ body Disc {
     saved = loved(loved_stations, air.id)
     if saved {
       set names[0] = "★ SAVED"
+    } else if air.source == "Live feed" {
+      set names[0] = "⇣ KEEP IT"
+      set acts[0] = "keep feed"
     }
     if sleep_at > 0 {
       set names[1] = clock_text(to_real(max(0, sleep_at - clock.now())) / 1000.0)
@@ -6315,6 +6769,16 @@ body Disc {
           link_to("Import a playlist", "An .m3u file from another music app or a computer", "m3u in", 0),
         ],
       } to folds_
+      if on_phone() {
+        rows_v = [words_("Videos saved by Uplink join shuffles like songs. For any other video, hold it and pick Count as music.")]
+        if not videos.allowed() {
+          set rows_v = [
+            link_to("Show all phone videos", "Allow video access for the Videos tab", "see videos", 0),
+            rows_v[0],
+          ]
+        }
+        add Fold { name = "VIDEOS", value = "{length(clips)}", is_open = true, rows = rows_v } to folds_
+      }
       rows = [words_("None. Hold a song to hide its folder.")]
       if length(hidden_folders) > 0 {
         set rows = [link_to("{length(hidden_folders)} hidden", "Show them again", "hidden", 0)]
@@ -7615,6 +8079,8 @@ body Disc {
         }
       }
       set tall = min(tall, need)
+    } else if sheet == "clip" {
+      set tall = 380.0
     } else if sheet == "edit" {
       set tall = 456.0
     } else if sheet == "match" {
@@ -7647,6 +8113,8 @@ body Disc {
       send self.draw_queue(left, y, wide_, h)
     } else if sheet == "song" or sheet == "many" or sheet == "hidden" {
       send self.draw_menu(left, y, wide_, h)
+    } else if sheet == "clip" {
+      send self.draw_held(left, y, wide_)
     } else if sheet == "edit" {
       send self.draw_edit(left, y, wide_)
     } else if sheet == "match" {
@@ -7734,6 +8202,58 @@ body Disc {
   }
 
   // Things to do with a song or with several, one below the other.
+  // What can be done with a video.
+  on draw_held(left: real, y: real, w: real) {
+    if held_clip < 0 or held_clip >= length(films) {
+      set sheet = ""
+      return
+    }
+    c = films[held_clip]
+    say_fit(c.title, left + 20.0, y + 30.0, 16.0, 3, 0.3, w - 40.0, l.high, l)
+    say_fit("{c.folder} · {clock_text(c.seconds)}", left + 20.0, y + 53.0, 13.0, 2, 0.4, w - 40.0, l.low, l)
+    names = ["▶ Watch"]
+    acts = ["clip watch"]
+    if is_music(c, marks) {
+      add "♪ Only listen" to names
+      add "clip listen" to acts
+    }
+    if from_uplink(c.folder) {
+      add "✓ Counts as music (saved by Uplink)" to names
+      add "" to acts
+    } else {
+      if not has(marks, "f{c.folder}") {
+        one = "♪ Count as music"
+        if has(marks, "v{c.id}") {
+          set one = "♪ Stop counting as music"
+        }
+        add one to names
+        add "clip mark" to acts
+      }
+      if c.folder != "" {
+        every = "♪ Count all of \"{c.folder}\" as music"
+        if has(marks, "f{c.folder}") {
+          set every = "♪ Stop counting \"{c.folder}\" as music"
+        }
+        add every to names
+        add "clip folder" to acts
+      }
+    }
+    add "Delete from phone" to names
+    add "clip delete" to acts
+    ry = y + 88.0
+    for i in 0 to length(names) - 1 {
+      color = l.high
+      if acts[i] == "" {
+        set color = l.low
+      } else if acts[i] == "clip delete" {
+        set color = l.red
+      }
+      say_fit(names[i], left + 20.0, ry + 13.0, 15.0, 2, 0.4, w - 40.0, color, l)
+      add Zone { x = left, y = ry, w = w, h = 48.0, what = acts[i], n = 0 } to making
+      set ry = ry + 48.0
+    }
+  }
+
   on draw_menu(left: real, y: real, w: real, h: real) {
     rows = [] of Zone
     colors = [] of whole
@@ -8165,6 +8685,41 @@ fn own_cover(s: Song, covers: table of text to text) -> whole {
   return canvas.open(covers[s.art]) else 0
 }
 
+// What Uplink is asked for with the dials as they are.
+fn self_order(link_: text, m: More, f: Film) -> Order {
+  w = Order {
+    id = "{clock.now()}{dice.roll(100, 999)}",
+    address = link_,
+    format = m.format,
+    kbps = m.kbps,
+    whole_list = false,
+    target = "",
+    play = false,
+    skip_known = m.skip_known,
+  }
+  if not m.manual {
+    set w.format = ["m4a", "mp3", "mp3"][m.quality]
+    set w.kbps = [320, 192, 96][m.quality]
+    set w.skip_known = true
+    if f.on_ {
+      set w.format = "mp4"
+      set w.kbps = [1080, 720, 480][m.quality]
+    }
+  } else if is_film(m.format) {
+    set w.kbps = f.high
+  } else if m.format == "best" {
+    set w.kbps = 0
+  }
+  if is_film(w.format) and f.subtitles {
+    languages = replace(trim(f.languages), " ", "")
+    if languages == "" {
+      set languages = "en.*"
+    }
+    set w.format = "{w.format} {languages}"
+  }
+  return w
+}
+
 fn plain_more() -> More {
   return More {
     bars = false,
@@ -8415,7 +8970,7 @@ fn self_page(open: truth, singing: truth, tool: text, shown_page: text, tab: who
   if shown_page == "home" {
     return "home"
   }
-  return ["songs", "albums", "artists", "folders", "smart"][tab]
+  return ["songs", "albums", "artists", "folders", "smart", "films"][tab]
 }
 
 fn rail_slot(words: text) -> whole {
@@ -8625,9 +9180,11 @@ fn draw_job(j: Job, lines: list of text, more_lines: list of text, x: real, y: r
     set title = j.wish.address
   }
   say_fit(title, x + 12.0, y + 11.0, 14.0, 3, 0.3, w - 70.0, l.high, l)
-  name = upper(j.wish.format)
+  name = upper(split(j.wish.format, " ")[0])
   if name == "BEST" {
     set name = "ORIGINAL"
+  } else if is_film(j.wish.format) and j.wish.kbps > 0 {
+    set name = "{name} {j.wish.kbps}P"
   }
   say_fit("{name} · {state}", x + 12.0, y + 32.0, 11.0, 0, 1.0, w - 24.0, color, l)
   cy = y + 52.0
@@ -8789,6 +9346,12 @@ mission {
   link uplink.met -> disc.met
   link uplink.arrived -> disc.arrived
   link uplink.say_ -> disc.tell
+  link disc.want_feed -> uplink.feed
+  link uplink.feed_is -> disc.feed_is
+  link uplink.no_feed -> disc.no_feed
+  link videos.allowed -> disc.may_watch
+  link videos.turned -> disc.turned
+  link videos.closed -> disc.film_closed
   link portal.heard -> uplink.heard
   link portal.noted -> uplink.noted
   link portal.ended -> uplink.ended

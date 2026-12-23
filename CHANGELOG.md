@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.8.0
+
+### Added
+- Videos: a tab in the library with every video on your phone, newest first. Tap to watch, hold for more
+- A player for them: two taps skip 10 seconds or pause, a finger up or down changes brightness and volume, subtitles,
+  whole or filled screen, a small window, and the next video or the one before
+- Videos in Uplink as MP4 or MKV, up to 4K, with subtitles. Autopilot does it with one tap on *Video*
+- Live feeds: hear or watch a link without saving it, and keep it if you like it
+- Videos as music: those from Uplink join your songs and shuffles, and any other video or folder if you say so.
+  *Watch* in Now Playing goes on with the picture where the sound is, and back
+
+### Removed
+- Nothing
+
+### Changed
+- *Gestures & tips* has the gestures for videos
+- Needs Perigree v0.34.0
+
 ## v0.7.0
 
 ### Added

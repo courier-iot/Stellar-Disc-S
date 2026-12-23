@@ -1,12 +1,13 @@
 // Uplink: gets songs from links with yt-dlp, which runs behind a wall of its own (a portal).
 // The body here does the work and keeps the list of transmissions; main.peri draws it and
 // puts what arrives into the library.
-dock canvas, clock, files, music, phone, portal, vault, web
+dock canvas, clock, files, music, phone, portal, vault, videos, web
 
 shape Order {
   id: text
   address: text
-  // "mp3", "m4a", "opus" or "best", and how many kilobits a second, or 0.
+  // "mp3", "m4a", "opus" or "best", and how many kilobits a second, or 0. For a video "mp4" or
+  // "mkv", with the languages of its subtitles after it, and the most rows of dots instead.
   format: text
   kbps: whole
   whole_list: truth
@@ -65,6 +66,11 @@ body Uplink {
   docking = 0
   skipped = 0
   problem = ""
+  // The live feed that is wanted while the engine warms up, whether one is on its way, and what
+  // was wrong with it.
+  feeding = [] of Order
+  tuning = false
+  feed_problem = ""
   origins = [] of Origin
   // The names of files that are in our folder already, in small letters.
   taken = table of text to truth
@@ -76,6 +82,9 @@ body Uplink {
   emits arrived(what: Cargo)
   emits say_(words: text)
   emits origins_are(all: list of Origin)
+  // What plays without being kept: it's there, or it didn't work.
+  emits feed_is(f: Feed)
+  emits no_feed(why: text)
 
   on begin() {
     set origins = read list of Origin from files.read("origins.json") else [] of Origin
@@ -163,6 +172,79 @@ body Uplink {
     set version = ""
     send self.start_tool("version", ["--version"])
     send self.next_one()
+    if length(feeding) > 0 {
+      send self.feed(feeding[0])
+    }
+  }
+
+  // Ask where a site keeps something, and play it from there.
+  on feed(w: Order) {
+    set feeding = [w]
+    if engine == "missing" {
+      set feeding = [] of Order
+      emit no_feed(engine_trouble())
+      return
+    }
+    if engine != "ready" {
+      send self.power()
+      return
+    }
+    set feeding = [] of Order
+    if tuning {
+      portal.close("feed")
+    }
+    set tuning = true
+    set feed_problem = ""
+    files.make_folder("portals") else { }
+    files.make_folder("portals/feed") else { }
+    how = "ba[ext=m4a]/ba/b"
+    kind = "song"
+    if is_film(w.format) {
+      set how = "b[ext=mp4][vcodec!=none][acodec!=none]/b[vcodec!=none][acodec!=none]/b"
+      set kind = "film"
+    }
+    values = [
+      "--no-playlist",
+      "-f",
+      how,
+      "--print",
+      ">>feed\t{kind}\t%(url)s\t%(title)s\t%(artist,creator,uploader,channel|Live feed)s\t%(duration|0)s\t%(webpage_url|)s\t%(thumbnail|)s\t%(vcodec|unknown)s",
+    ]
+    for v in engine_values(program) {
+      add v to values
+    }
+    cookies = vault.kept("youtube")
+    if cookies != "" {
+      files.save("portals/feed/cookies.txt", cookie_file(cookies)) else { }
+      add "--cookies" to values
+      add "cookies.txt" to values
+    }
+    add "--" to values
+    add w.address to values
+    send self.start_tool("feed", values)
+  }
+
+  on feed_over() {
+    if tuning {
+      set tuning = false
+      if feed_problem == "" {
+        set feed_problem = "Couldn't open that live feed"
+      }
+      emit no_feed(plain_trouble(feed_problem))
+    }
+  }
+
+  on fed(line: text) {
+    bits = split(line, "\t")
+    if length(bits) < 9 or not tuning {
+      return
+    }
+    if not starts(bits[2], "http") {
+      set feed_problem = "That site doesn't offer a live feed. Try downloading instead."
+      return
+    }
+    set tuning = false
+    emit feed_is(Feed { address = bits[2], title = bits[3], artist = bits[4], seconds = to_whole(to_real(bits[5]) else 0.0), page = bits[6], film = bits[1] == "film" and bits[8] != "none", picture = replace(bits[7], "http://", "https://") })
   }
 
   // Start yt-dlp with these values.
@@ -337,13 +419,8 @@ body Uplink {
     send self.tidy()
     w = jobs[now].wish
     values = values_for(w)
-    if program == "python" {
-      add "--ffmpeg-location" to values
-      add portal.tool("ffmpeg") to values
-      if portal.tool("qjs") != "" {
-        add "--js-runtimes" to values
-        add "quickjs:{portal.tool("qjs")}" to values
-      }
+    for v in engine_values(program) {
+      add v to values
     }
     if w.skip_known {
       // Only files that are still there count, so that a deleted song can come again.
@@ -428,6 +505,12 @@ body Uplink {
       }
       return
     }
+    if name == "feed" {
+      if starts(line, ">>feed\t") {
+        send self.fed(line)
+      }
+      return
+    }
     if name != "uplink" or now < 0 {
       return
     }
@@ -467,19 +550,22 @@ body Uplink {
       }
     } else if has(line, "has already been recorded in the archive") {
       set skipped = skipped + 1
-    } else if starts(line, "[ExtractAudio]") {
+    } else if starts(line, "[ExtractAudio]") or starts(line, "[Merger]") or starts(line, "[VideoRemuxer]") {
       set jobs[now].state = "working"
       emit jobs_are(jobs)
     }
   }
 
   on noted(name: text, line: text) {
+    if name == "feed" and starts(line, "ERROR:") {
+      set feed_problem = trim(part(line, 6, length(line)))
+    }
     if name == "uplink" and starts(line, "ERROR:") {
       set problem = trim(part(line, 6, length(line)))
     }
   }
 
-  // A file is done: put it into the Music folder, unless the song was there before.
+  // A file is done: put it into the Music or Movies folder, unless the song was there before.
   on dock_file(id: text, site: text, address: text, path: text) {
     if now < 0 or id != jobs[now].wish.id {
       return
@@ -504,13 +590,25 @@ body Uplink {
       return
     }
     set file = free_name(file, taken)
-    if music.keep(here, file) {
+    kept_ = false
+    if is_film(jobs[now].wish.format) {
+      set kept_ = videos.keep(here, file)
+      left = files.list("portals/uplink/done") else [] of text
+      words = best_subtitles(left, bits[length(bits) - 1])
+      if kept_ and words != "" {
+        files.make_folder("subs") else { }
+        files.move("portals/uplink/done/{words}", "subs/{file}.vtt") else { }
+      }
+    } else {
+      set kept_ = music.keep(here, file)
+    }
+    if kept_ {
       set taken[lower(file)] = true
       add file to cargo
       add Origin { file = file, key = key, address = address } to origins
       files.save("origins.json", to_json(origins)) else { }
     } else {
-      set problem = "The file couldn't be saved in your Music folder."
+      set problem = "The file couldn't be saved in your {dock_of(jobs[now].wish.format)} folder."
     }
     files.remove(here) else { }
   }
@@ -521,6 +619,12 @@ body Uplink {
         set engine = "missing"
         emit engine_is(engine, version)
       }
+      return
+    }
+    if name == "feed" {
+      files.remove("portals/feed/cookies.txt") else { }
+      // Its last line may still wait to be read.
+      send self.feed_over()
       return
     }
     if name == "uplink" and now >= 0 {
@@ -561,7 +665,7 @@ body Uplink {
           set jobs[now].words = "All {there} were in your library already"
         }
       } else {
-        set jobs[now].words = "Saved {length(cargo)} to Music/Stellar Disc S"
+        set jobs[now].words = "Saved {length(cargo)} to {dock_of(w.format)}/Stellar Disc S"
         if there > 0 {
           set jobs[now].words = "{jobs[now].words} · {there} you already had"
         }
@@ -624,20 +728,24 @@ fn values_for(w: Order) -> list of text {
     "before_dl:>>song\t%(extractor_key)s %(id)s\t%(track,title)s\t%(artist,creator,uploader,channel|)s\t%(duration|0)s",
     "--print",
     "after_move:>>file\t%(extractor_key)s %(id)s\t%(webpage_url|)s\t%(filepath)s",
-    "-f",
-    "ba/b",
-    "-x",
-    "--audio-format",
-    w.format,
     "--embed-metadata",
     "-o",
     "done/%(title).100B.%(ext)s",
   ]
-  if w.kbps > 0 {
+  if is_film(w.format) {
+    for v in film_values(w) {
+      add v to values
+    }
+  } else {
+    for v in ["-f", "ba/b", "-x", "--audio-format", w.format] {
+      add v to values
+    }
+  }
+  if w.kbps > 0 and not is_film(w.format) {
     add "--audio-quality" to values
     add "{w.kbps}K" to values
   }
-  if w.format == "mp3" or w.format == "m4a" {
+  if w.format == "mp3" or w.format == "m4a" or is_film(w.format) {
     add "--embed-thumbnail" to values
     add "--convert-thumbnails" to values
     add "jpg" to values
@@ -647,6 +755,62 @@ fn values_for(w: Order) -> list of text {
     add "--ignore-errors" to values
   } else {
     add "--no-playlist" to values
+  }
+  return values
+}
+
+fn is_film(format: text) -> truth {
+  return starts(format, "mp4") or starts(format, "mkv")
+}
+
+// The folder of the phone that something goes into.
+fn dock_of(format: text) -> text {
+  if is_film(format) {
+    return "Movies"
+  }
+  return "Music"
+}
+
+// The best picture and sound that fit, put together in one file.
+fn film_values(w: Order) -> list of text {
+  bits = split(w.format, " ")
+  high = ""
+  if w.kbps > 0 {
+    set high = "[height<={w.kbps}]"
+  }
+  how = "bv*{high}+ba/b{high}/b"
+  if bits[0] == "mp4" {
+    set how = "bv*{high}[vcodec^=avc1]+ba[ext=m4a]/bv*{high}[ext=mp4]+ba[ext=m4a]/b{high}[ext=mp4]/bv*{high}+ba/b{high}/b"
+  }
+  values = ["-f", how, "--merge-output-format", bits[0], "--remux-video", bits[0]]
+  if length(bits) > 1 {
+    // Subtitles in the file for other players, and next to it for ours. Without them, the video
+    // is still worth having.
+    for v in [
+      "--write-subs",
+      "--write-auto-subs",
+      "--sub-langs",
+      bits[1],
+      "--sub-format",
+      "vtt/best",
+      "--embed-subs",
+      "--ignore-errors",
+    ] {
+      add v to values
+    }
+  }
+  return values
+}
+
+// Where yt-dlp finds what helps it, when it came with the app.
+fn engine_values(program: text) -> list of text {
+  values = [] of text
+  if program == "python" {
+    set values = ["--ffmpeg-location", portal.tool("ffmpeg")]
+    if portal.tool("qjs") != "" {
+      add "--js-runtimes" to values
+      add "quickjs:{portal.tool("qjs")}" to values
+    }
   }
   return values
 }
