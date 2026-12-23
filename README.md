@@ -4,7 +4,7 @@
 [Perigree](https://github.com/courier-iot/Perigree). It's an app of its own and installs next to the
 original. When it can do everything the original can, the S goes away.
 
-**What it does now (v0.6.0)**
+**What it does now (v0.7.0)**
 
 - Front page with regular picks from your listening, lists that make themselves, and pinned songs
 - Uplink: paste or share a link from YouTube, SoundCloud, Bandcamp and 1,000+ other sites, and the song lands in
@@ -17,6 +17,9 @@ original. When it can do everything the original can, the S goes away.
 - FX rack: an equalizer with ten presets, bass, surround, loudness, reverb, balance, speed, pitch and volume
   leveling, and your own sounds to save and come back to
 - 22 backdrops for the player, drawn, photos or your own, nine colors, and an ink theme on paper or charcoal
+- Change title, artist, album and cover of a song without touching its file
+- Backups that the first Stellar Disc understands too, and playlists from `.m3u` files
+- Listening stats
 - Songs that fade into each other, and playing by itself when Bluetooth connects
 - A widget in three sizes. Its buttons work without opening the app, even if it isn't running
 - Lyrics that go along with the song: found online, searched by hand, pasted or from an `.lrc` file
@@ -38,7 +41,7 @@ original. When it can do everything the original can, the S goes away.
 - Videos, subtitles, live feeds and extra yt-dlp options in Uplink; lyrics that are inside music files
 - Mixes by genre, and deleting several songs at once
 - Swap with the original Stellar Disc: only lists of links work between the two
-- Changing song info, backups, statistics, and moving to a new phone
+- Moving to a new phone over Wi-Fi. Until then, a backup brings everything but the songs
 
 ## Build it
 
@@ -66,6 +69,7 @@ perigree run app/main.peri --with pack --name "Stellar Disc S"
 | `app/space.peri` | the stars and the neon sun |
 | `app/scenes.peri` | the backdrops of the player, and paper |
 | `app/config.peri` | the pieces of the settings, credits and tips |
+| `app/backup.peri` | backups, `.m3u` files and statistics |
 | `app/tunes.peri` | the library, its groups and your taste |
 | `app/lyrics.peri` | finding lyrics and reading the times in them |
 | `app/uplink.peri` | getting songs from links with yt-dlp, behind a wall |

@@ -1,0 +1,785 @@
+// Backups, in the form that Stellar Disc has always used, so that either app can read those of
+// the other. Songs are named by title, artist and length, because another phone gives them
+// other numbers. What only this app has is under "s".
+
+use "swap.peri"
+use "rack.peri"
+use "config.peri"
+use "scenes.peri"
+
+shape BackTaste {
+  p: whole
+  c: whole
+  s: whole
+  l: whole
+  ms: whole
+  h: list of whole
+  r: list of list of real
+}
+
+// A song in a backup and everything that's known about it.
+shape Returned {
+  track: Track
+  heart: whole
+  pin: whole
+  taste: Taste
+  tasted: truth
+  lyrics: text
+  edit: Edit
+  cover: text
+}
+
+// The names that the first app has for the backdrops, in the same order as ours.
+fn scene_names() -> list of text {
+  return [
+    "SYNTHWAVE",
+    "MOONWAVE",
+    "CARINA",
+    "GALAXY",
+    "DEEP_FIELD",
+    "RINGWORLD",
+    "SATURN_CLOSE",
+    "ECLIPSE",
+    "PRIMORDIAL",
+    "BLACK_HOLE",
+    "PULSAR",
+    "NEBULA",
+    "AURORA",
+    "WARP",
+    "WARP_PHOTO",
+    "ISS_WINDOW",
+    "COCKPIT",
+    "NEON_CITY",
+    "KABUKICHO",
+    "NIGHT_TRAIN",
+    "TOKYO_ABOVE",
+    "CUSTOM",
+  ]
+}
+
+fn pair_of(name: text, words: text) -> text {
+  return "\"{name}\":{words}"
+}
+
+fn object_of(pairs: list of text) -> text {
+  return "\{{join(pairs, ",")}\}"
+}
+
+fn list_of_(parts: list of text) -> text {
+  return "[{join(parts, ",")}]"
+}
+
+fn as_station(s: Station) -> text {
+  kinds = ["RADIO_BROWSER", "SOMAFM", "ICECAST", "MINE"]
+  names = ["Radio Browser", "SomaFM", "Icecast", "Your link"]
+  kind = "MINE"
+  for i in 0 to 3 {
+    if s.source == names[i] {
+      set kind = kinds[i]
+    }
+  }
+  return object_of([
+    pair_of("id", json_quote(s.id)),
+    pair_of("n", json_quote(s.name)),
+    pair_of("u", json_quote(s.address)),
+    pair_of("s", json_quote(kind)),
+    pair_of("h", json_quote(s.home)),
+    pair_of("f", json_quote(s.logo)),
+    pair_of("t", to_json(s.tags)),
+    pair_of("c", json_quote(s.place)),
+    pair_of("co", json_quote(s.codec)),
+    pair_of("b", "{s.kbps}"),
+    pair_of("v", "{s.votes}"),
+    pair_of("d", json_quote(s.about)),
+  ])
+}
+
+fn texts_in(j: Json, path: text) -> list of text {
+  all = [] of text
+  for i in 0 to length(json_list(j, path) else [] of Json) - 1 {
+    add json_text(j, "{path}.{i}") else "" to all
+  }
+  return all
+}
+
+fn from_station(j: Json) -> Station {
+  source = "Your link"
+  kind = json_text(j, "s") else ""
+  if kind == "RADIO_BROWSER" {
+    set source = "Radio Browser"
+  } else if kind == "SOMAFM" {
+    set source = "SomaFM"
+  } else if kind == "ICECAST" {
+    set source = "Icecast"
+  }
+  tags = texts_in(j, "t")
+  return Station {
+    id = json_text(j, "id") else "",
+    name = json_text(j, "n") else "",
+    address = json_text(j, "u") else "",
+    source = source,
+    home = json_text(j, "h") else "",
+    logo = json_text(j, "f") else "",
+    tags = tags,
+    place = json_text(j, "c") else "",
+    codec = json_text(j, "co") else "",
+    kbps = json_whole(j, "b") else 0,
+    votes = json_whole(j, "v") else 0,
+    about = json_text(j, "d") else "",
+  }
+}
+
+// ---- making one ----
+
+// Everything that was saved, as one text. The songs have to be the whole library.
+fn backup_text(songs: list of Song, version_: text, now: whole) -> text {
+  links = table of text to text
+  for o in (read list of Origin from files.read("origins.json") else [] of Origin) {
+    set links[o.file] = o.address
+  }
+  place = table of text to whole
+  for n in 0 to length(songs) - 1 {
+    set place[songs[n].key] = n
+  }
+  // The playlists.
+  lists_ = read list of Playlist from files.read("playlists.json") else [] of Playlist
+  playlists = [] of text
+  for p in lists_ {
+    tracks_ = [] of text
+    for k in p.songs {
+      if has(place, k) {
+        s = songs[place[k]]
+        add object_of([
+          pair_of("title", json_quote(s.own_title)),
+          pair_of("artist", json_quote(s.own_artist)),
+          pair_of("album", json_quote(s.own_album)),
+          pair_of("duration", "{round(s.seconds * 1000.0)}"),
+          pair_of("size", "{max(0, files.size(music.file(s.id)))}"),
+          pair_of("path", json_quote(replace(music.file(s.id), "\\", "/"))),
+          pair_of("link", json_quote(links[file_of(s)] else "")),
+        ]) to tracks_
+      }
+    }
+    add object_of([pair_of("name", json_quote(p.name)), pair_of("tracks", list_of_(tracks_))]) to playlists
+  }
+  // What is known about each song.
+  hearts = read_list("favorites.json")
+  pins = read_list("pins.json")
+  tastes = table of text to Taste
+  for k in (read list of Known from files.read("taste.json") else [] of Known) {
+    set tastes[k.key] = k.taste
+  }
+  edits = read table of text to Edit from files.read("edits.json") else table of text to Edit
+  covers = read table of text to text from files.read("covers.json") else table of text to text
+  weight = 0
+  extras = [] of text
+  for s in songs {
+    more = [] of text
+    from = links[file_of(s)] else ""
+    if from != "" {
+      add pair_of("l", json_quote(from)) to more
+    }
+    for i in 0 to length(hearts) - 1 {
+      if hearts[i] == s.key {
+        add pair_of("fav", "{i}") to more
+      }
+    }
+    for i in 0 to length(pins) - 1 {
+      if pins[i] == s.key {
+        add pair_of("pin", "{i}") to more
+      }
+    }
+    if has(tastes, s.key) {
+      t = tastes[s.key]
+      recent = [] of list of real
+      for i in 0 to length(t.when) - 1 {
+        add [to_real(t.when[i]), t.worth[i]] to recent
+      }
+      add pair_of("pc", "{t.plays}") to more
+      add pair_of("pt", "{t.last}") to more
+      add pair_of("taste", to_json(BackTaste {
+        p = t.plays,
+        c = t.full,
+        s = t.skips,
+        l = t.last,
+        ms = t.seconds * 1000,
+        h = t.hours,
+        r = recent,
+      })) to more
+    }
+    words = files.read(lyrics_file(s.key)) else ""
+    if words != "" {
+      add pair_of("ly", json_quote(words)) to more
+    }
+    if has(edits, s.key) {
+      e = edits[s.key]
+      if e.title != "" {
+        add pair_of("mt", json_quote(e.title)) to more
+      }
+      if e.artist != "" {
+        add pair_of("ma", json_quote(e.artist)) to more
+      }
+      if e.album != "" {
+        add pair_of("mal", json_quote(e.album)) to more
+      }
+    }
+    if has(covers, s.art) and weight < 6000000 {
+      picture = files.read_base64(covers[s.art]) else ""
+      if picture != "" {
+        add pair_of("co", json_quote(picture)) to more
+        set weight = weight + length(picture)
+        // Once for each album is enough.
+        remove covers[s.art]
+      }
+    }
+    if length(more) > 0 {
+      about = [
+        pair_of("t", json_quote(s.own_title)),
+        pair_of("a", json_quote(s.own_artist)),
+        pair_of("al", json_quote(s.own_album)),
+        pair_of("d", "{round(s.seconds * 1000.0)}"),
+        pair_of("v", "false"),
+        pair_of("f", json_quote(replace(music.file(s.id), "\\", "/"))),
+      ]
+      for m in more {
+        add m to about
+      }
+      add object_of(about) to extras
+    }
+  }
+  // The settings, by the names of the first app.
+  kept_ = read Settings from files.read("settings.json") else Settings { look = 0, page = "home", tab = 0, sort = "A–Z" }
+  v = read Visuals from files.read("visuals.json") else plain_visuals()
+  more_ = read More from files.read("more.json") else plain_more()
+  heard = read Listening from files.read("listening.json") else Listening { fade = 0, bluetooth = false }
+  style = "CYBER"
+  if v.theme == 1 {
+    set style = "INK"
+  }
+  loved_ = [] of text
+  for s in (read list of Station from files.read("radio_loved.json") else [] of Station) {
+    add as_station(s) to loved_
+  }
+  mine = [] of text
+  for s in (read list of Station from files.read("radio_mine.json") else [] of Station) {
+    add as_station(s) to mine
+  }
+  settings = [
+    pair_of("accent", "{kept_.look}"),
+    pair_of("animate", "{v.moving}"),
+    pair_of("lyricsAuto", "{more_.lyrics}"),
+    pair_of("modernHome", "{v.modern}"),
+    pair_of("backdrop", json_quote(scene_names()[scene_at(v.scene)])),
+    pair_of("btAutoplay", "{heard.bluetooth}"),
+    pair_of("pureBlack", "{v.black}"),
+    pair_of("uiStyle", json_quote(style)),
+    pair_of("inkAccent", "{v.ink}"),
+    pair_of("inkDark", "{v.charcoal}"),
+    pair_of("fade", "{heard.fade}"),
+    pair_of("radio", object_of([
+      pair_of("favourites", list_of_(loved_)),
+      pair_of("mine", list_of_(mine)),
+    ])),
+    pair_of("library", list_of_(extras)),
+  ]
+  if files.size("scene_yours") > 0 and files.size("scene_yours") < 6000000 {
+    photo_ = files.read_base64("scene_yours") else ""
+    if photo_ != "" {
+      add pair_of("customBackdrop", json_quote(photo_)) to settings
+    }
+  }
+  // And what it doesn't have.
+  pinned = [] of text
+  own_pins = read_list("pinned_lists.json")
+  for p in lists_ {
+    if has(own_pins, p.id) or has(own_pins, "playlist:{p.id}") {
+      add p.name to pinned
+    }
+  }
+  own_ = [pair_of("pinned", to_json(pinned))]
+  for name in ["more", "rack", "sounds"] {
+    words = trim(files.read("{name}.json") else "")
+    if words != "" {
+      add pair_of(name, words) to own_
+    }
+  }
+  return object_of([
+    pair_of("app", "\"stellar-disc-backup\""),
+    pair_of("v", "1"),
+    pair_of("appVersion", json_quote("S {version_}")),
+    pair_of("created", "{now}"),
+    pair_of("playlists", list_of_(playlists)),
+    pair_of("settings", object_of(settings)),
+    pair_of("s", object_of(own_)),
+  ])
+}
+
+// ---- reading one ----
+
+fn is_backup(data: Json) -> truth {
+  return (json_text(data, "app") else "") == "stellar-disc-backup"
+}
+
+fn track_from(title: text, artist: text, album: text, ms: whole, from: text, path: text) -> Track {
+  return Track {
+    title = title,
+    artist = artist,
+    album = album,
+    seconds = round(to_real(ms) / 1000.0),
+    size = 0,
+    file = path,
+    address = from,
+  }
+}
+
+fn returned_from(j: Json) -> Returned {
+  taste = no_taste()
+  tasted = false
+  t = json_at(j, "taste") else j
+  if (json_whole(t, "p") else -1) >= 0 {
+    set tasted = true
+    set taste.plays = json_whole(t, "p") else 0
+    set taste.full = json_whole(t, "c") else 0
+    set taste.skips = json_whole(t, "s") else 0
+    set taste.last = json_whole(t, "l") else 0
+    set taste.seconds = (json_whole(t, "ms") else 0) / 1000
+    for i in 0 to 3 {
+      set taste.hours[i] = json_whole(t, "h.{i}") else 0
+    }
+    for r in (json_list(t, "r") else [] of Json) {
+      if length(taste.when) < 20 {
+        add round(json_number(r, "0") else 0.0) to taste.when
+        add json_number(r, "1") else 0.0 to taste.worth
+      }
+    }
+  } else if (json_whole(j, "pc") else 0) > 0 {
+    set tasted = true
+    set taste.plays = json_whole(j, "pc") else 0
+    set taste.last = json_whole(j, "pt") else 0
+  }
+  return Returned {
+    track = track_from(json_text(j, "t") else "", json_text(j, "a") else "", json_text(j, "al") else "", json_whole(j, "d") else 0, json_text(j, "l") else "", json_text(j, "f") else ""),
+    heart = json_whole(j, "fav") else -1,
+    pin = json_whole(j, "pin") else -1,
+    taste = taste,
+    tasted = tasted,
+    lyrics = json_text(j, "ly") else "",
+    edit = Edit {
+      title = json_text(j, "mt") else "",
+      artist = json_text(j, "ma") else "",
+      album = json_text(j, "mal") else "",
+    },
+    cover = json_text(j, "co") else "",
+  }
+}
+
+// The songs by the names in their files, because that's what a backup has.
+fn unedited(songs: list of Song) -> list of Song {
+  all = songs
+  for n in 0 to length(all) - 1 {
+    set all[n].title = all[n].own_title
+    set all[n].artist = all[n].own_artist
+    set all[n].album = all[n].own_album
+  }
+  return all
+}
+
+// Which songs these are here: their keys, or "" for those that aren't there.
+fn keys_here(tracks_: list of Track, songs: list of Song) -> list of text {
+  by_path = table of text to text
+  for s in songs {
+    set by_path[replace(music.file(s.id), "\\", "/")] = s.key
+  }
+  result = [] of text
+  for item in compared(tracks_, unedited(songs), [] of Origin) {
+    // The very same file, if it's still where it was.
+    add by_path[item.track.file] else item.key to result
+  }
+  return result
+}
+
+// Put a backup where everything is saved. Then it only has to be read again. Gives what happened.
+fn put_back(data: Json, songs: list of Song, now: whole) -> text {
+  // The playlists.
+  lists_ = read list of Playlist from files.read("playlists.json") else [] of Playlist
+  names = [] of text
+  for p in lists_ {
+    add p.name to names
+  }
+  wanted = [] of Track
+  parts = [] of whole
+  titles = [] of text
+  for p in (json_list(data, "playlists") else [] of Json) {
+    count = 0
+    for t in (json_list(p, "tracks") else [] of Json) {
+      add track_from(json_text(t, "title") else "", json_text(t, "artist") else "", json_text(t, "album") else "", json_whole(t, "duration") else 0, json_text(t, "link") else "", json_text(t, "path") else "") to wanted
+      set count = count + 1
+    }
+    add count to parts
+    add json_text(p, "name") else "Restored playlist" to titles
+  }
+  extras = [] of Returned
+  for j in (json_list(data, "settings.library") else [] of Json) {
+    r = returned_from(j)
+    add r to extras
+    add r.track to wanted
+  }
+  here = keys_here(wanted, songs)
+  pinned = texts_in(data, "s.pinned")
+  own_pins = read_list("pinned_lists.json")
+  n = 0
+  found = 0
+  all_tracks = 0
+  made = 0
+  for i in 0 to length(parts) - 1 {
+    keys_ = [] of text
+    for k in 1 to parts[i] {
+      if here[n] != "" {
+        add here[n] to keys_
+        set found = found + 1
+      }
+      set n = n + 1
+      set all_tracks = all_tracks + 1
+    }
+    // The same list twice helps nobody.
+    there = false
+    for p in lists_ {
+      if p.name == titles[i] and p.songs == keys_ {
+        set there = true
+      }
+    }
+    if not there {
+      name = titles[i]
+      number = 2
+      while has(names, name) {
+        set name = "{titles[i]} ({number})"
+        set number = number + 1
+      }
+      add name to names
+      id = "{now}{100 + i}"
+      add Playlist { id = id, name = name, created = now + i, songs = keys_ } to lists_
+      if has(pinned, titles[i]) {
+        add "playlist:{id}" to own_pins
+      }
+      set made = made + 1
+    }
+  }
+  keep("playlists.json", to_json(lists_))
+  keep("pinned_lists.json", to_json(own_pins))
+  // Everything about single songs.
+  tastes = table of text to Taste
+  for k in (read list of Known from files.read("taste.json") else [] of Known) {
+    set tastes[k.key] = k.taste
+  }
+  edits = read table of text to Edit from files.read("edits.json") else table of text to Edit
+  covers = read table of text to text from files.read("covers.json") else table of text to text
+  index = table of text to whole
+  for i in 0 to length(songs) - 1 {
+    set index[songs[i].key] = i
+  }
+  hearts = table of whole to text
+  pins = table of whole to text
+  known_ = 0
+  files.make_folder("lyrics") else { }
+  files.make_folder("covers") else { }
+  for i in 0 to length(extras) - 1 {
+    key = here[n + i]
+    if key == "" {
+      skip
+    }
+    set known_ = known_ + 1
+    r = extras[i]
+    if r.heart >= 0 {
+      set hearts[r.heart] = key
+    }
+    if r.pin >= 0 {
+      set pins[r.pin] = key
+    }
+    if r.tasted {
+      mine = tastes[key] else no_taste()
+      if mine.plays + mine.skips < r.taste.plays + r.taste.skips {
+        set tastes[key] = r.taste
+      }
+    }
+    if r.lyrics != "" and not files.exists(lyrics_file(key)) {
+      files.save(lyrics_file(key), r.lyrics) else { }
+    }
+    if (r.edit.title != "" or r.edit.artist != "" or r.edit.album != "") and not has(edits, key) {
+      set edits[key] = r.edit
+    }
+    if r.cover != "" {
+      // Covers go by the album, which may have another name since.
+      art = art_of(songs[index[key]], edits)
+      if not has(covers, art) {
+        file = "covers/{part(vault.hash(art), 0, 20)}.jpg"
+        size = files.save_base64(file, r.cover) else 0
+        if size > 0 {
+          set covers[art] = file
+        }
+      }
+    }
+  }
+  list_ = [] of Known
+  for k in keys(tastes) {
+    add Known { key = k, taste = tastes[k] } to list_
+  }
+  keep("taste.json", to_json(list_))
+  keep("edits.json", to_json(edits))
+  keep("covers.json", to_json(covers))
+  keep("favorites.json", to_json(brought_back(hearts, read_list("favorites.json"))))
+  keep("pins.json", to_json(brought_back(pins, read_list("pins.json"))))
+  settings_back(data)
+  if made == 0 and all_tracks == 0 and known_ == 0 {
+    return "Settings are back. There were no playlists in it"
+  }
+  words = "{made} playlists back"
+  if made == 1 {
+    set words = "1 playlist back"
+  }
+  if all_tracks > 0 {
+    set words = "{words}, {found} of {all_tracks} songs found"
+  }
+  if known_ > 0 {
+    set words = "{words}. Plays and more for {tracks(known_)}"
+  }
+  return words
+}
+
+// Those of the backup in their order, and then the ones that were here already.
+fn brought_back(back: table of whole to text, mine: list of text) -> list of text {
+  result = [] of text
+  for n in sort(keys(back)) {
+    if not has(result, back[n]) {
+      add back[n] to result
+    }
+  }
+  for k in mine {
+    if not has(result, k) {
+      add k to result
+    }
+  }
+  return result
+}
+
+fn settings_back(data: Json) {
+  s = json_at(data, "settings") else {
+    return
+  }
+  v = read Visuals from files.read("visuals.json") else plain_visuals()
+  set v.moving = json_truth(s, "animate") else v.moving
+  set v.modern = json_truth(s, "modernHome") else v.modern
+  set v.black = json_truth(s, "pureBlack") else v.black
+  set v.charcoal = json_truth(s, "inkDark") else v.charcoal
+  set v.ink = max(0, min(2, json_whole(s, "inkAccent") else v.ink))
+  style = json_text(s, "uiStyle") else ""
+  if style == "INK" {
+    set v.theme = 1
+  } else if style == "CYBER" {
+    set v.theme = 0
+  }
+  photo_ = json_text(s, "customBackdrop") else ""
+  if photo_ != "" {
+    size = files.save_base64("scene_yours", photo_) else 0
+    if size == 0 {
+      files.remove("scene_yours") else { }
+    }
+  }
+  scene_ = json_text(s, "backdrop") else ""
+  for i in 0 to 21 {
+    if scene_names()[i] == scene_ {
+      set v.scene = all_scenes()[i].id
+    }
+  }
+  keep("visuals.json", to_json(v))
+  heard = read Listening from files.read("listening.json") else Listening { fade = 0, bluetooth = false }
+  set heard.fade = max(0, min(8, (json_whole(s, "fade") else heard.fade) / 2 * 2))
+  set heard.bluetooth = json_truth(s, "btAutoplay") else heard.bluetooth
+  keep("listening.json", to_json(heard))
+  for name in ["more", "rack", "sounds"] {
+    words = write_json(json_at(data, "s.{name}") else s)
+    if words != write_json(s) {
+      keep("{name}.json", words)
+    }
+  }
+  kept_ = read Settings from files.read("settings.json") else Settings { look = 0, page = "home", tab = 0, sort = "A–Z" }
+  set kept_.look = max(0, min(length(all_looks()) - 1, json_whole(s, "accent") else kept_.look))
+  keep("settings.json", to_json(kept_))
+  more_ = read More from files.read("more.json") else plain_more()
+  set more_.lyrics = json_truth(s, "lyricsAuto") else more_.lyrics
+  keep("more.json", to_json(more_))
+  stations_back("radio_loved.json", json_list(s, "radio.favourites") else [] of Json)
+  stations_back("radio_mine.json", json_list(s, "radio.mine") else [] of Json)
+}
+
+fn stations_back(file: text, back: list of Json) {
+  if length(back) == 0 {
+    return
+  }
+  all = read list of Station from files.read(file) else [] of Station
+  for j in back {
+    s = from_station(j)
+    there = s.address == ""
+    for other in all {
+      if other.address == s.address {
+        set there = true
+      }
+    }
+    if not there {
+      add s to all
+    }
+  }
+  keep(file, to_json(all))
+}
+
+// ---- playlists as .m3u files ----
+
+// The songs of one, by their files or else by their names. Those that aren't here have "".
+fn m3u_songs(words: text, songs: list of Song) -> list of text {
+  by_path = table of text to text
+  by_file = table of text to text
+  for s in songs {
+    set by_path[replace(music.file(s.id), "\\", "/")] = s.key
+    set by_file[lower(file_of(s))] = s.key
+  }
+  result = [] of text
+  left = [] of Track
+  where = [] of whole
+  title = ""
+  artist = ""
+  long = 0
+  for raw in split(replace(words, "\r", ""), "\n") {
+    row = trim(raw)
+    if row == "" {
+      skip
+    }
+    if starts(upper(row), "#EXTINF:") {
+      about = part(row, 8, length(row))
+      gap = find(about, ",")
+      if gap >= 0 {
+        set long = round(to_real(trim(split(part(about, 0, gap), " ")[0])) else 0.0)
+        set title = trim(part(about, gap + 1, length(about)))
+        set artist = ""
+        dash = find(title, " - ")
+        if dash > 0 {
+          set artist = part(title, 0, dash)
+          set title = part(title, dash + 3, length(title))
+        }
+      }
+      skip
+    }
+    if starts(row, "#") {
+      skip
+    }
+    path = replace(row, "\\", "/")
+    bits = split(path, "/")
+    file = bits[length(bits) - 1]
+    key = by_path[path] else by_file[lower(file)] else ""
+    if key == "" {
+      if title == "" {
+        set title = file
+        for i in 0 to length(file) - 1 {
+          if part(file, i, 1) == "." {
+            set title = part(file, 0, i)
+          }
+        }
+      }
+      add track_from(title, artist, "", max(0, long) * 1000, "", "") to left
+      add length(result) to where
+    }
+    add key to result
+    set title = ""
+    set artist = ""
+    set long = 0
+  }
+  here = keys_here(left, songs)
+  for i in 0 to length(left) - 1 {
+    set result[where[i]] = here[i]
+  }
+  return result
+}
+
+// ---- how you listen ----
+
+shape Rank {
+  title: text
+  by: text
+  count: whole
+  // Which song it is, or -1.
+  song: whole
+}
+
+shape Stats {
+  plays: whole
+  seconds: whole
+  // Of a hundred that began, how many were heard to the end.
+  through: whole
+  library: real
+  hours: list of whole
+  songs: list of Rank
+  artists: list of Rank
+}
+
+fn stats_of(songs: list of Song, tastes: table of text to Taste) -> Stats {
+  s = Stats {
+    plays = 0,
+    seconds = 0,
+    through = 0,
+    library = 0.0,
+    hours = [0, 0, 0, 0],
+    songs = [] of Rank,
+    artists = [] of Rank,
+  }
+  full = 0
+  skips = 0
+  for k in keys(tastes) {
+    t = tastes[k]
+    set s.seconds = s.seconds + t.seconds
+    set full = full + t.full
+    set skips = skips + t.skips
+    for i in 0 to 3 {
+      set s.hours[i] = s.hours[i] + t.hours[i]
+    }
+  }
+  if full + skips > 0 {
+    set s.through = full * 100 / (full + skips)
+  }
+  played = [] of whole
+  often = [] of whole
+  by_artist = table of text to whole
+  names = [] of text
+  for n in 0 to length(songs) - 1 {
+    set s.library = s.library + songs[n].seconds
+    plays = (tastes[songs[n].key] else no_taste()).plays
+    if plays > 0 {
+      set s.plays = s.plays + plays
+      add n to played
+      add plays to often
+      a = songs[n].artist
+      if a != "Unknown artist" {
+        if not has(by_artist, a) {
+          set by_artist[a] = 0
+          add a to names
+        }
+        set by_artist[a] = by_artist[a] + plays
+      }
+    }
+  }
+  for n in first_of(most_first(played, often), 10) {
+    add Rank {
+      title = songs[n].title,
+      by = songs[n].artist,
+      count = (tastes[songs[n].key] else no_taste()).plays,
+      song = n,
+    } to s.songs
+  }
+  numbers = [] of whole
+  counts = [] of whole
+  for i in 0 to length(names) - 1 {
+    add i to numbers
+    add by_artist[names[i]] to counts
+  }
+  for i in first_of(most_first(numbers, counts), 8) {
+    add Rank { title = names[i], by = "", count = by_artist[names[i]], song = -1 } to s.artists
+  }
+  return s
+}

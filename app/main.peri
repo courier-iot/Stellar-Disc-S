@@ -6,6 +6,7 @@
 // space.peri   the stars and the neon sun
 // scenes.peri  the backdrops of the player, and paper
 // config.peri  the settings, credits and tips
+// backup.peri  backups, .m3u files and statistics
 // tunes.peri   the library, its groups and your taste
 // lyrics.peri  finding lyrics and reading them
 // uplink.peri  getting songs from links
@@ -16,6 +17,7 @@ use "look.peri"
 use "space.peri"
 use "scenes.peri"
 use "config.peri"
+use "backup.peri"
 use "tunes.peri"
 use "lyrics.peri"
 use "uplink.peri"
@@ -79,30 +81,6 @@ shape Sung {
   rows: list of text
 }
 
-// A song that comes with Swap: "new", "maybe" for one that seems to be here, or "have".
-shape Item {
-  track: Track
-  match: text
-  key: text
-  picked: truth
-  // "", "coming", "here", "failed" or "sent on", which is for links.
-  state: text
-  done: real
-  file: text
-}
-
-fn read_list(name: text) -> list of text {
-  return read list of text from files.read(name) else [] of text
-}
-
-fn keep(name: text, words: text) {
-  // Saved next to the old one first, so that a dying battery can't take both.
-  files.save("{name}.new", words) else {
-    return
-  }
-  files.move("{name}.new", name) else { }
-}
-
 body Disc {
   // The library.
   songs = [] of Song
@@ -143,15 +121,7 @@ body Disc {
   // What is shown.
   settings = Settings { look = 0, page = "home", tab = 0, sort = "A–Z" }
   l = look("", 0, 0, 0)
-  visuals = Visuals {
-    theme = 0,
-    charcoal = false,
-    ink = 0,
-    black = false,
-    moving = true,
-    scene = "synthwave",
-    modern = true,
-  }
+  visuals = plain_visuals()
   listening = Listening { fade = 0, bluetooth = false }
   // Which page of the settings is open, and where to go back to from the FX rack.
   config = ""
@@ -161,7 +131,14 @@ body Disc {
   view_ = 0
   view_for = ""
   yours = 0
-  picking = false
+  // What a file is chosen for: "scene", "cover", "backup" or "m3u".
+  picking = ""
+  // What you changed about songs, and covers of your own by album.
+  edits = table of text to Edit
+  covers = table of text to text
+  // A backup that may be put back, and how you listen, for the page about it.
+  returning = ""
+  stats = stats_of([] of Song, table of text to Taste)
   // Small ones of all backdrops, on one layer, and how many are there already.
   shelf = 0
   shelf_for = ""
@@ -206,16 +183,7 @@ body Disc {
   chosen = table of whole to truth
   news = ""
   news_left = 0.0
-  more_ = More {
-    bars = false,
-    lyrics = false,
-    manual = false,
-    quality = 0,
-    format = "mp3",
-    kbps = 320,
-    skip_known = true,
-    play = false,
-  }
+  more_ = plain_more()
   levels = [] of real
   // Lyrics: whose they are, and "looking", "none" or "ready".
   singing = false
@@ -384,6 +352,12 @@ body Disc {
   // ---- starting ----
 
   on begin() {
+    send self.read_all()
+    send self.begin_rest()
+  }
+
+  // Everything that was saved.
+  on read_all() {
     set settings = read Settings from files.read("settings.json") else settings
     set settings.look = max(0, min(length(all_looks()) - 1, settings.look))
     set visuals = read Visuals from files.read("visuals.json") else visuals
@@ -418,11 +392,15 @@ body Disc {
       set band.country = saved_country[0]
       set country_name = saved_country[1]
     }
+    set tastes = table of text to Taste
     for k in (read list of Known from files.read("taste.json") else [] of Known) {
       if length(k.taste.hours) == 4 and length(k.taste.when) == length(k.taste.worth) {
         set tastes[k.key] = k.taste
       }
     }
+    set edits = read table of text to Edit from files.read("edits.json") else table of text to Edit
+    set covers = read table of text to text from files.read("covers.json") else table of text to text
+    set hearted = table of text to truth
     set hearts = read_list("favorites.json")
     for k in hearts {
       set hearted[k] = true
@@ -434,6 +412,9 @@ body Disc {
     set rack = read Rack from files.read("rack.json") else rack
     set sounds = read list of Sound from files.read("sounds.json") else [] of Sound
     set speed = max(0.5, min(2.0, rack.speed))
+  }
+
+  on begin_rest() {
     set allowed = music.allowed()
     if allowed {
       send self.load()
@@ -473,7 +454,7 @@ body Disc {
       set current = songs[queue[at]].key
     }
     set ids = now
-    set songs = all_songs(hidden_folders)
+    set songs = all_songs(hidden_folders, edits)
     set index = table of text to whole
     for n in 0 to length(songs) - 1 {
       set index[songs[n].key] = n
@@ -1608,10 +1589,19 @@ body Disc {
   }
 
   on file_picked(path: text, name: text) {
-    if picking {
-      set picking = false
+    if picking != "" {
+      why = picking
+      set picking = ""
       if path != "" {
-        send self.hang_up(path)
+        if why == "scene" {
+          send self.hang_up(path)
+        } else if why == "cover" {
+          send self.new_cover(path)
+        } else if why == "backup" {
+          send self.look_at_backup(path)
+        } else {
+          send self.new_m3u(path, name)
+        }
       }
       return
     }
@@ -1689,6 +1679,8 @@ body Disc {
 
   on act_uplink(what: text, n: whole) {
     send self.act_config(what, n)
+    send self.act_edit(what, n)
+    send self.act_backup(what)
     if what != "address" and typing == "address" {
       set typing = ""
       phone.keyboard(false)
@@ -2032,6 +2024,11 @@ body Disc {
   // The answer to a question was yes.
   on answered() {
     name = trim(entry)
+    if ask_ == "return" {
+      send self.no_question()
+      send self.put_it_back()
+      return
+    }
     if ask_ == "sound" {
       send self.keep_sound(part(name, 0, min(24, length(name))))
     } else if ask_ == "new" {
@@ -2145,6 +2142,7 @@ body Disc {
     if from > 0.5 {
       music.seek(from)
     }
+    send self.tell_song(false)
     send self.buttons()
     send self.save_soon()
     send self.face_soon()
@@ -2590,11 +2588,290 @@ body Disc {
     }
   }
 
+  // ---- changing what a song is called ----
+
+  on open_edit(n: whole) {
+    if n < 0 or n >= length(songs) {
+      return
+    }
+    s = songs[n]
+    set typed_in["edit 0"] = s.title
+    set typed_in["edit 1"] = s.artist
+    set typed_in["edit 2"] = s.album
+    set scrolls["sheet"] = 0.0
+    set sheet = "edit"
+  }
+
+  on act_edit(what: text, n: whole) {
+    if what == "menu edit" {
+      send self.open_edit(sheet_song)
+      return
+    }
+    if sheet != "edit" or sheet_song < 0 or sheet_song >= length(songs) {
+      return
+    }
+    s = songs[sheet_song]
+    if what == "edit field" {
+      set typing = "edit {n}"
+      phone.keyboard(true)
+      return
+    } else if what == "edit cover" {
+      set picking = "cover"
+      phone.pick("cover_new", "image/*")
+      return
+    } else if what == "edit save" {
+      own_ = [s.own_title, s.own_artist, s.own_album]
+      new_ = [] of text
+      for i in 0 to 2 {
+        t = trim(typed_in["edit {i}"] else "")
+        if t == own_[i] {
+          set t = ""
+        }
+        add t to new_
+      }
+      if new_[0] == "" and new_[1] == "" and new_[2] == "" {
+        if has(edits, s.key) {
+          remove edits[s.key]
+        }
+      } else {
+        set edits[s.key] = Edit { title = new_[0], artist = new_[1], album = new_[2] }
+      }
+      // A cover of your own stays with the song when its album gets another name.
+      art = art_of(s, edits)
+      if has(covers, s.art) and not has(covers, art) {
+        set covers[art] = covers[s.art]
+        keep("covers.json", to_json(covers))
+      }
+      set news = "Info saved"
+    } else if what == "edit reset" {
+      if has(edits, s.key) {
+        remove edits[s.key]
+      }
+      for art in [s.art, art_of(s, edits)] {
+        if has(covers, art) {
+          remove covers[art]
+        }
+      }
+      keep("covers.json", to_json(covers))
+      send self.fresh_covers()
+      set news = "Back to the file's own info"
+    } else {
+      return
+    }
+    set news_left = 2.0
+    keep("edits.json", to_json(edits))
+    set sheet = ""
+    set typing = ""
+    phone.keyboard(false)
+    set ids = [] of whole
+    send self.load()
+    send self.tell_song(true)
+  }
+
+  // Covers are drawn once, so after a new one they have to be made again.
+  on fresh_covers() {
+    for k in keys(arts) {
+      canvas.forget(arts[k])
+    }
+    set arts = table of text to whole
+    set seen = table of text to whole
+    set small = [] of text
+    set large = [] of text
+    set hero_for = ""
+    set record_for = ""
+  }
+
+  on new_cover(path: text) {
+    picture = canvas.open(path) else 0
+    if sheet_song < 0 or sheet_song >= length(songs) or picture == 0 {
+      files.remove(path) else { }
+      set news = "I couldn't use that picture"
+      set news_left = 3.0
+      return
+    }
+    // A square of about 512 dots is enough for everything here.
+    try_ = canvas.layer(100.0, 100.0)
+    dots = max(1, canvas.picture_width(try_))
+    canvas.forget(try_)
+    side = 51200.0 / to_real(dots)
+    layer = canvas.layer(side, side)
+    canvas.draw_on(layer)
+    square(picture, 0.0, 0.0, side, 0, l)
+    canvas.draw_on(0)
+    canvas.forget(picture)
+    files.remove(path) else { }
+    files.make_folder("covers") else { }
+    s = songs[sheet_song]
+    file = "covers/{part(vault.hash(s.art), 0, 20)}.jpg"
+    size = canvas.save(layer, file) else 0
+    canvas.forget(layer)
+    if size == 0 {
+      set news = "I couldn't save that cover"
+      set news_left = 3.0
+      return
+    }
+    set covers[s.art] = file
+    keep("covers.json", to_json(covers))
+    set news = "Cover changed"
+    set news_left = 2.0
+    send self.fresh_covers()
+    send self.tell_song(true)
+  }
+
+  // Others should see the names and the cover that you chose.
+  on tell_song(again: truth) {
+    if on_radio or waiting or at < 0 or at >= length(queue) {
+      return
+    }
+    s = songs[queue[at]]
+    if again or has(edits, s.key) {
+      music.label(s.title, s.artist)
+    }
+    if has(covers, s.art) {
+      music.picture(covers[s.art])
+    } else if again {
+      music.picture("")
+    }
+  }
+
+  // ---- backups and playlists from files ----
+
+  on act_backup(what: text) {
+    if what == "backup out" {
+      send self.save_queue()
+      send self.save_settings()
+      set stale = true
+      send self.tidy()
+      send self.write_backup()
+    } else if what == "backup in" {
+      set picking = "backup"
+      phone.pick("backup_in.json", "*/*")
+    } else if what == "m3u in" {
+      set picking = "m3u"
+      phone.pick("list_in.m3u", "*/*")
+    }
+  }
+
+  on write_backup() {
+    version_ = trim(files.packed("version.txt") else "")
+    words = backup_text(all_songs([] of text, edits), version_, clock.now())
+    files.save("backup.json", words) else {
+      set news = "There's no room for the backup"
+      set news_left = 3.0
+      return
+    }
+    d = date_of(clock.local())
+    phone.export("backup.json", "stellar-disc-backup-{d.year}-{padded(d.month, 2)}-{padded(d.day, 2)}.json")
+  }
+
+  on exported(done: truth) {
+    if files.exists("backup.json") {
+      files.remove("backup.json") else { }
+      if done {
+        set news = "Backup saved"
+        set news_left = 3.0
+      }
+    }
+  }
+
+  on look_at_backup(path: text) {
+    words = files.read(path) else ""
+    files.remove(path) else { }
+    good = false
+    data = read_json(words) else {
+      set news = "That file isn't a Stellar Disc backup"
+      set news_left = 3.0
+      return
+    }
+    if not is_backup(data) {
+      set news = "That file isn't a Stellar Disc backup"
+      set news_left = 3.0
+      return
+    }
+    set returning = words
+    set entry = ""
+    set ask_ = "return"
+  }
+
+  on put_it_back() {
+    data = read_json(returning) else {
+      return
+    }
+    set returning = ""
+    if tool != "" {
+      set tool = "settings"
+    }
+    send self.save_queue()
+    set stale = true
+    send self.tidy()
+    send self.put_back_now(data)
+  }
+
+  on put_back_now(data: Json) {
+    words = put_back(data, all_songs([] of text, edits), clock.now())
+    send self.read_all()
+    send self.after_return(words)
+  }
+
+  on after_return(words: text) {
+    set ids = [] of whole
+    set yours = yours + 1
+    set shelf_for = ""
+    send self.load()
+    send self.fresh_covers()
+    send self.dress()
+    fx.fade(to_real(listening.fade))
+    fx.speed(speed)
+    set rack_on = true
+    send self.set_rack()
+    set news = words
+    set news_left = 7.0
+  }
+
+  on new_m3u(path: text, name: text) {
+    words = files.read(path) else ""
+    files.remove(path) else { }
+    found = m3u_songs(words, songs)
+    kept = [] of text
+    for k in found {
+      if k != "" and not has(kept, k) {
+        add k to kept
+      }
+    }
+    if length(found) == 0 {
+      set news = "There are no songs in that file"
+      set news_left = 3.0
+      return
+    }
+    title = name
+    for ending in [".m3u8", ".m3u", ".txt"] {
+      if ends(lower(title), ending) {
+        set title = part(title, 0, length(title) - length(ending))
+      }
+    }
+    if trim(title) == "" {
+      set title = "Imported playlist"
+    }
+    now = clock.now()
+    add Playlist {
+      id = "{now}{dice.roll(100, 999)}",
+      name = title,
+      created = now,
+      songs = kept,
+    } to lists
+    send self.save_lists()
+    set news = "\"{title}\": {length(kept)} of {length(found)} songs found"
+    set news_left = 5.0
+  }
+
   // ---- the settings ----
 
   on open_config(which: text) {
     set config = which
     set scrolls["settings"] = 0.0
+    if which == "STATS" {
+      set stats = stats_of(songs, tastes)
+    }
     // The small backdrops aren't kept for good.
     if which != "VISUALS" and shelf != 0 {
       canvas.forget(shelf)
@@ -2680,6 +2957,7 @@ body Disc {
         "SYSTEM",
         "TIPS",
         "CREDITS",
+        "STATS",
       ][n])
       return
     } else if what == "fold" {
@@ -2707,7 +2985,7 @@ body Disc {
     } else if what == "scene" {
       s = all_scenes()[n]
       if s.id == "yours" and (yours == 0 or visuals.scene == "yours") {
-        set picking = true
+        set picking = "scene"
         phone.pick("scene_new", "image/*")
         return
       }
@@ -3676,6 +3954,9 @@ body Disc {
   on back() {
     if ask_ != "" {
       send self.no_question()
+    } else if sheet == "edit" and typing != "" {
+      set typing = ""
+      phone.keyboard(false)
     } else if sheet != "" {
       set sheet = ""
       set typing = ""
@@ -4035,11 +4316,17 @@ body Disc {
 
   on finish(w: real, h: real) {
     if news_left > 0.0 {
-      t = fit(news, 13.0, 2, 0.0, w - 80.0, l)
-      wide_ = wide(t, 13.0, 2, 0.0, l) + 32.0
-      y = h - 150.0
-      glass((w - wide_) / 2.0, y, wide_, 38.0, 8.0, l.one, 6.0, l.panel, l)
-      say_middle(t, w / 2.0, y + 10.0, 13.0, 2, 0.0, l.high, l)
+      rows = rows_of(news, 13.0, 2, min(w - 80.0, 420.0), 3, l)
+      wide_ = 0.0
+      for t in rows {
+        set wide_ = max(wide_, wide(t, 13.0, 2, 0.0, l) + 32.0)
+      }
+      more = to_real(length(rows) - 1) * 18.0
+      y = h - 150.0 - more
+      glass((w - wide_) / 2.0, y, wide_, 38.0 + more, 8.0, l.one, 6.0, l.panel, l)
+      for i in 0 to length(rows) - 1 {
+        say_middle(rows[i], w / 2.0, y + 10.0 + to_real(i) * 18.0, 13.0, 2, 0.0, l.high, l)
+      }
     }
     set zones = making
   }
@@ -4078,7 +4365,13 @@ body Disc {
     key = "{mark}{wish.key}"
     s = songs[wish.song]
     canvas.draw_on(layer)
-    square(music.cover(s.id), 0.0, 0.0, side, s.seed, l)
+    mine = own_cover(s, covers)
+    if mine != 0 {
+      square(mine, 0.0, 0.0, side, s.seed, l)
+      canvas.forget(mine)
+    } else {
+      square(music.cover(s.id), 0.0, 0.0, side, s.seed, l)
+    }
     canvas.draw_on(0)
     add key to names
     set arts[key] = layer
@@ -4171,11 +4464,18 @@ body Disc {
         }
         set hero = canvas.layer(card, high_)
         canvas.draw_on(hero)
-        cover = music.cover(s.id)
+        mine = own_cover(s, covers)
+        cover = mine
+        if mine == 0 {
+          set cover = music.cover(s.id)
+        }
         if cover == 0 {
           planet(0.0, 0.0, card, high_, s.seed, l)
         } else {
           square(cover, 0.0, (high_ - card) / 2.0, card, s.seed, l)
+        }
+        if mine != 0 {
+          canvas.forget(mine)
         }
         canvas.box(0.0, 0.0, card, high_, canvas.linear(0.0, 0.0, 0.0, high_, [faint(l.void, 0.0), faint(l.void, 0.35), faint(l.void, 0.92)]))
         canvas.draw_on(0)
@@ -4995,8 +5295,13 @@ body Disc {
     need = "{mark} {ready}"
     if need != record_for {
       cover = 0
+      mine = 0
       if ready and n >= 0 {
-        set cover = music.cover(songs[n].id)
+        set mine = own_cover(songs[n], covers)
+        set cover = mine
+        if mine == 0 {
+          set cover = music.cover(songs[n].id)
+        }
       } else if ready {
         set cover = air_art
       }
@@ -5004,6 +5309,9 @@ body Disc {
       canvas.picture(vinyl, 0.0, 0.0, full * 2.0 + 4.0, full * 2.0 + 4.0)
       draw_label(cover, full + 2.0, full * 0.42, l)
       canvas.draw_on(0)
+      if mine != 0 {
+        canvas.forget(mine)
+      }
       set record_for = need
     }
     if l.page == 0 {
@@ -5883,6 +6191,7 @@ body Disc {
       say("QUICK JUMPS", left, y, 11.0, 1, 2.0, l.low, l)
       set y = y + 22.0
       jumps = [
+        link_to("Listening stats", "Your top songs and artists, and when you listen", "config", 7),
         link_to("Gestures & tips", "Every swipe, tap and shortcut in one list", "config", 5),
         link_to("Credits", "Responsible use, licenses, and whose photos these are", "config", 6),
       ]
@@ -5992,10 +6301,21 @@ body Disc {
         is_open = true,
         rows = [
           words_(many),
+          link_to("Listening stats", "Your top songs and artists, and when you listen", "config", 7),
           link_to("Scan again", "Finds new files right away", "rescan", 0),
         ],
       } to folds_
-      rows = [words_("None. You can hide a folder from its own page.")]
+      add Fold {
+        name = "BACKUP",
+        value = "",
+        is_open = true,
+        rows = [
+          link_to("Save a backup", "Playlists, favourites, plays, lyrics, changed info, stations and settings in one file. Not the songs, and not your YouTube sign-in.", "backup out", 0),
+          link_to("Restore a backup", "From this app or from the first Stellar Disc. Songs are found by name, also on a new phone.", "backup in", 0),
+          link_to("Import a playlist", "An .m3u file from another music app or a computer", "m3u in", 0),
+        ],
+      } to folds_
+      rows = [words_("None. Hold a song to hide its folder.")]
       if length(hidden_folders) > 0 {
         set rows = [link_to("{length(hidden_folders)} hidden", "Show them again", "hidden", 0)]
       }
@@ -6026,6 +6346,86 @@ body Disc {
         add link_to("Copy why it closed", closed_why, "closed", 0) to rows
       }
       add Fold { name = "HELP", value = "", is_open = true, rows = rows } to folds_
+    } else if config == "STATS" {
+      set y = y + 12.0
+      hours = to_real(stats.seconds) / 3600.0
+      long_ = "{floor(hours)}"
+      if hours < 10.0 {
+        set long_ = "{to_real(round(hours * 10.0)) / 10.0}"
+      }
+      names = ["PLAYS", "HOURS", "FAVOURITES", "LIBRARY", "RUNTIME", "TO THE END"]
+      values = [
+        "{stats.plays}",
+        long_,
+        "{length(hearts)}",
+        "{length(songs)}",
+        "{floor(stats.library / 3600.0)} h",
+        "{stats.through}%",
+      ]
+      third = (room - 20.0) / 3.0
+      for i in 0 to 5 {
+        x = left + to_real(i mod 3) * (third + 10.0)
+        ty = y + to_real(i / 3) * 74.0
+        glass(x, ty, third, 64.0, 14.0, l.one, 6.0, faint(l.panel, 0.85), l)
+        say_fit(values[i], x + 12.0, ty + 9.0, 20.0, 4, 0.0, third - 20.0, l.high, l)
+        say_fit(names[i], x + 12.0, ty + 40.0, 9.0, 0, 1.0, third - 18.0, l.low, l)
+      }
+      set y = y + 160.0
+      glass(left, y, room, 156.0, 14.0, l.one, 6.0, faint(l.panel, 0.85), l)
+      say("WHEN YOU LISTEN", left + 14.0, y + 13.0, 12.0, 1, 2.0, l.one, l)
+      set names = ["Morning", "Afternoon", "Evening", "Night"]
+      most = 1
+      for n in stats.hours {
+        set most = max(most, n)
+      }
+      for i in 0 to 3 {
+        ry = y + 42.0 + to_real(i) * 26.0
+        say(names[i], left + 14.0, ry, 13.0, 2, 0.2, l.high, l)
+        wide_ = room - 160.0
+        canvas.box(left + 98.0, ry + 4.0, wide_, 12.0, faint(l.one, 0.12))
+        full = wide_ * to_real(stats.hours[i]) / to_real(most)
+        if full > 0.5 {
+          canvas.box(left + 98.0, ry + 4.0, full, 12.0, canvas.linear(left + 98.0, 0.0, left + 98.0 + wide_, 0.0, [l.one, l.two]))
+        }
+        say("{stats.hours[i]}", left + 108.0 + wide_, ry + 2.0, 11.0, 0, 0.0, l.low, l)
+      }
+      set y = y + 170.0
+      for which in 0 to 1 {
+        ranks = stats.songs
+        title = "TOP SONGS"
+        none = "Play some music, and your favourites show up here."
+        step = 44.0
+        if which == 1 {
+          set ranks = stats.artists
+          set title = "TOP ARTISTS"
+          set none = "Nobody yet."
+          set step = 32.0
+        }
+        high_ = 48.0 + max(28.0, to_real(length(ranks)) * step)
+        glass(left, y, room, high_, 14.0, l.one, 6.0, faint(l.panel, 0.85), l)
+        say(title, left + 14.0, y + 13.0, 12.0, 1, 2.0, l.one, l)
+        if length(ranks) == 0 {
+          say_fit(none, left + 14.0, y + 42.0, 13.0, 2, 0.2, room - 28.0, l.low, l)
+        }
+        for i in 0 to length(ranks) - 1 {
+          r = ranks[i]
+          ry = y + 42.0 + to_real(i) * step
+          say(padded(i + 1, 2), left + 14.0, ry + 1.0, 13.0, 1, 0.0, l.ink, l)
+          count = "{r.count}"
+          cw = wide(count, 12.0, 0, 0.0, l)
+          say_fit(r.title, left + 48.0, ry, 14.0, 2, 0.2, room - 76.0 - cw, l.high, l)
+          if r.by != "" {
+            say_fit(r.by, left + 48.0, ry + 19.0, 12.0, 2, 0.2, room - 76.0 - cw, l.low, l)
+          }
+          say(count, left + room - 14.0 - cw, ry + 2.0, 12.0, 0, 0.0, l.low, l)
+          if r.song >= 0 {
+            add Zone { x = left, y = ry - 4.0, w = room, h = step, what = "pick", n = r.song } to making
+          }
+        }
+        set y = y + high_ + 14.0
+      }
+      say_fit("Counted on this device only, since you began with this app.", left + 4.0, y, 11.0, 2, 0.2, room, l.low, l)
+      set y = y + 18.0
     } else if config == "TIPS" {
       for group_ in tips_() {
         high_ = 56.0 + to_real(length(group_) / 2) * 34.0
@@ -6113,7 +6513,10 @@ body Disc {
     icon("arrow_back", 16.0, 20.0, 24.0, l.high)
     title = "SYSTEM CONFIG"
     note = "STELLAR//DISC S · ALL SYSTEMS NOMINAL"
-    if config != "" {
+    if config == "STATS" {
+      set title = "LISTENING STATS"
+      set note = "CONFIG // STATS"
+    } else if config != "" {
       set title = config
       set note = "CONFIG // {config}"
     }
@@ -7205,13 +7608,15 @@ body Disc {
       if sheet != "hidden" {
         set need = 366.0 + to_real(length(lists)) * 48.0
         if sheet == "song" {
-          set need = need + 126.0
+          set need = need + 174.0
         }
         if in_group and starts(group.key, "playlist:") and not open {
           set need = need + 48.0
         }
       }
       set tall = min(tall, need)
+    } else if sheet == "edit" {
+      set tall = 456.0
     } else if sheet == "match" {
       set tall = min(h - 60.0, 620.0)
     } else if sheet == "station" {
@@ -7242,6 +7647,8 @@ body Disc {
       send self.draw_queue(left, y, wide_, h)
     } else if sheet == "song" or sheet == "many" or sheet == "hidden" {
       send self.draw_menu(left, y, wide_, h)
+    } else if sheet == "edit" {
+      send self.draw_edit(left, y, wide_)
     } else if sheet == "match" {
       send self.draw_match(left, y, wide_, h)
     } else if sheet == "station" {
@@ -7354,8 +7761,8 @@ body Disc {
       if has(pins, s.key) {
         set pin = "Unpin from home"
       }
-      set names = [heart, "Play next", "Add to queue", pin]
-      set acts = ["menu heart", "menu next", "menu last", "menu pin"]
+      set names = [heart, "Play next", "Add to queue", pin, "Edit info & cover"]
+      set acts = ["menu heart", "menu next", "menu last", "menu pin", "menu edit"]
     } else if sheet == "many" {
       say("{length(chosen)} SELECTED", left + 20.0, y + 30.0, 14.0, 1, 3.0, l.one, l)
       set names = ["Play these", "Shuffle these", "Add to queue", "♥ Add to Favourites"]
@@ -7445,6 +7852,80 @@ body Disc {
   }
 
   // Finding lyrics by hand: fix the words, and pick the right ones.
+  on draw_edit(left: real, y: real, w: real) {
+    if sheet_song < 0 or sheet_song >= length(songs) {
+      set sheet = ""
+      return
+    }
+    s = songs[sheet_song]
+    neon("EDIT INFO", left + 20.0, y + 26.0, 18.0, w, l.one, l)
+    send self.want(sheet_song, false)
+    show_art(arts["s{s.art}"] else 0, left + 20.0, y + 62.0, 64.0, 8.0, l.panel, l)
+    chip("CHANGE COVER", left + 98.0, y + 66.0, false, l.one, l)
+    add Zone {
+      x = left + 98.0,
+      y = y + 60.0,
+      w = chip_width("CHANGE COVER", l),
+      h = 42.0,
+      what = "edit cover",
+      n = 0,
+    } to making
+    about = "For the whole album"
+    if s.album == "Unknown album" {
+      set about = "For this song"
+    }
+    say(about, left + 98.0, y + 102.0, 11.0, 2, 0.2, l.low, l)
+    names = ["TITLE", "ARTIST", "ALBUM"]
+    for i in 0 to 2 {
+      fy = y + 142.0 + to_real(i) * 70.0
+      say(names[i], left + 20.0, fy, 11.0, 1, 2.0, l.low, l)
+      input(typed_in["edit {i}"] else "", names[i], typing == "edit {i}", left + 20.0, fy + 18.0, w - 40.0, time, l)
+      add Zone {
+        x = left + 20.0,
+        y = fy + 14.0,
+        w = w - 40.0,
+        h = 50.0,
+        what = "edit field",
+        n = i,
+      } to making
+    }
+    cy = y + 356.0
+    for row in rows_of("Kept in this app only. The file isn't changed, so other apps still show what it says.", 12.0, 2, w - 40.0, 3, l) {
+      say(row, left + 20.0, cy, 12.0, 2, 0.2, l.low, l)
+      set cy = cy + 16.0
+    }
+    by = y + 404.0
+    chip("RESET", left + 20.0, by, false, l.red, l)
+    add Zone {
+      x = left + 20.0,
+      y = by - 6.0,
+      w = chip_width("RESET", l),
+      h = 42.0,
+      what = "edit reset",
+      n = 0,
+    } to making
+    x = left + w - 20.0 - chip_width("SAVE", l)
+    chip("SAVE", x, by, true, l.one, l)
+    add Zone {
+      x = x,
+      y = by - 6.0,
+      w = chip_width("SAVE", l),
+      h = 42.0,
+      what = "edit save",
+      n = 0,
+    } to making
+    set x = x - 8.0 - chip_width("CANCEL", l)
+    chip("CANCEL", x, by, false, l.one, l)
+    add Zone {
+      x = x,
+      y = by - 6.0,
+      w = chip_width("CANCEL", l),
+      h = 42.0,
+      what = "shade",
+      n = 0,
+    } to making
+  }
+
   on draw_match(left: real, y: real, w: real, h: real) {
     neon("MANUAL MATCH", left + 20.0, y + 26.0, 18.0, w, l.one, l)
     say_fit("Fix the words if they're off, then pick the right one.", left + 20.0, y + 54.0, 12.0, 2, 0.3, w - 40.0, l.low, l)
@@ -7548,10 +8029,17 @@ body Disc {
     } else if ask_ == "sound" {
       set title = "SAVE THIS SOUND"
       set yes = "SAVE"
+    } else if ask_ == "return" {
+      set title = "RESTORE BACKUP"
+      set yes = "RESTORE"
     }
     neon(title, x + 20.0, y + 18.0, 18.0, wide_ - 40.0, l.one, l)
-    if ask_ == "drop" {
-      rows = rows_of("Delete \"{group.title}\"? The tracks stay in your library.", 14.0, 2, wide_ - 40.0, 3, l)
+    if ask_ == "drop" or ask_ == "return" {
+      question = "Delete \"{group.title}\"? The tracks stay in your library."
+      if ask_ == "return" {
+        set question = "Its settings replace yours. Playlists, favourites and plays are added to what's here."
+      }
+      rows = rows_of(question, 14.0, 2, wide_ - 40.0, 3, l)
       for i in 0 to length(rows) - 1 {
         say(rows[i], x + 20.0, y + 60.0 + to_real(i) * 20.0, 14.0, 2, 0.2, l.high, l)
       }
@@ -7669,6 +8157,27 @@ body Disc {
   }
 }
 
+// A cover that you chose yourself, or 0. Forget it after drawing.
+fn own_cover(s: Song, covers: table of text to text) -> whole {
+  if not has(covers, s.art) {
+    return 0
+  }
+  return canvas.open(covers[s.art]) else 0
+}
+
+fn plain_more() -> More {
+  return More {
+    bars = false,
+    lyrics = false,
+    manual = false,
+    quality = 0,
+    format = "mp3",
+    kbps = 320,
+    skip_known = true,
+    play = false,
+  }
+}
+
 fn account_words(signed_in: truth) -> text {
   if signed_in {
     return "✓ SIGNED IN · SIGN OUT"
@@ -7735,85 +8244,6 @@ fn tracks_of(songs: list of Song, which: list of whole, origins: list of Origin)
     } to all
   }
   return all
-}
-
-// Compare what comes with the library. The names are only made plain once, and then looked
-// up, so that long lists don't take long.
-fn compared(tracks_: list of Track, songs: list of Song, origins: list of Origin) -> list of Item {
-  by_name = table of text to list of whole
-  plain_artist = [] of text
-  from = table of text to text
-  for o in origins {
-    if o.address != "" {
-      set from[o.address] = o.file
-    }
-  }
-  by_file = table of text to whole
-  for n in 0 to length(songs) - 1 {
-    s = songs[n]
-    t = bare(s.title)
-    a = ""
-    if s.artist != "Unknown artist" {
-      set a = bare(s.artist)
-    }
-    add a to plain_artist
-    for name in [t, trim("{a} {t}")] {
-      if name != "" {
-        if not has(by_name, name) {
-          set by_name[name] = [] of whole
-        }
-        add n to by_name[name]
-      }
-    }
-    if ends(s.folder, "/Stellar Disc S") {
-      set by_file[file_of(s)] = n
-    }
-  }
-  items = [] of Item
-  for t in tracks_ {
-    item = Item {
-      track = t,
-      match = "new",
-      key = "",
-      picked = true,
-      state = "",
-      done = 0.0,
-      file = "",
-    }
-    title = bare(t.title)
-    a = ""
-    if lower(t.artist) != "unknown artist" {
-      set a = bare(t.artist)
-    }
-    for name in [title, trim("{a} {title}")] {
-      for n in (by_name[name] else [] of whole) {
-        if item.match != "have" and (t.seconds == 0 or abs(songs[n].seconds - to_real(t.seconds)) <= 3.0) {
-          other = plain_artist[n]
-          if a == "" or other == "" or a == other or bare(songs[n].title) == trim("{a} {title}") or title == trim("{other} {bare(songs[n].title)}") {
-            set item.match = "maybe"
-            set item.key = songs[n].key
-            set item.picked = false
-            if t.size > 0 {
-              if files.size(music.file(songs[n].id)) == t.size {
-                set item.match = "have"
-              }
-            }
-          }
-        }
-      }
-    }
-    // The same link brought it here before.
-    if t.address != "" {
-      n = by_file[from[t.address] else ""] else -1
-      if n >= 0 {
-        set item.match = "have"
-        set item.key = songs[n].key
-        set item.picked = false
-      }
-    }
-    add item to items
-  }
-  return items
 }
 
 // A field to type in.
@@ -7929,19 +8359,6 @@ fn air_line(s: Station, state: text, why: text, title: text, playing: truth, slo
 // What closes the sheet that it's in.
 fn own_acts() -> list of text {
   return ["take out", "put in", "menu hide", "many play", "many mix", "many queue", "many heart"]
-}
-
-fn file_of(s: Song) -> text {
-  bits = split(replace(music.file(s.id), "\\", "/"), "/")
-  return bits[length(bits) - 1]
-}
-
-// Where the lyrics of a song are kept.
-fn lyrics_file(key: text) -> text {
-  if is_whole(key) {
-    return "lyrics/{key}.lrc"
-  }
-  return "lyrics/{part(vault.hash(key), 0, 20)}.lrc"
 }
 
 fn quest_for(s: Song) -> Quest {
@@ -8356,6 +8773,7 @@ mission {
   link phone.back -> disc.back
   link phone.asked -> disc.shared
   link phone.picked -> disc.file_picked
+  link phone.exported -> disc.exported
   link page.arrived -> disc.page_came
   // Uplink does its work on its own, and tells what it brought.
   uplink = launch Uplink

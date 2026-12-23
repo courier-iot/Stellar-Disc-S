@@ -569,3 +569,96 @@ fn safe_file(t: Track) -> text {
   }
   return ""
 }
+
+// ---- what is here already ----
+
+// A song that comes with Swap: "new", "maybe" for one that seems to be here, or "have".
+shape Item {
+  track: Track
+  match: text
+  key: text
+  picked: truth
+  // "", "coming", "here", "failed" or "sent on", which is for links.
+  state: text
+  done: real
+  file: text
+}
+
+// Compare what comes with the library. The names are only made plain once, and then looked
+// up, so that long lists don't take long.
+fn compared(tracks_: list of Track, songs: list of Song, origins: list of Origin) -> list of Item {
+  by_name = table of text to list of whole
+  plain_artist = [] of text
+  from = table of text to text
+  for o in origins {
+    if o.address != "" {
+      set from[o.address] = o.file
+    }
+  }
+  by_file = table of text to whole
+  for n in 0 to length(songs) - 1 {
+    s = songs[n]
+    t = bare(s.title)
+    a = ""
+    if s.artist != "Unknown artist" {
+      set a = bare(s.artist)
+    }
+    add a to plain_artist
+    for name in [t, trim("{a} {t}")] {
+      if name != "" {
+        if not has(by_name, name) {
+          set by_name[name] = [] of whole
+        }
+        add n to by_name[name]
+      }
+    }
+    if ends(s.folder, "/Stellar Disc S") {
+      set by_file[file_of(s)] = n
+    }
+  }
+  items = [] of Item
+  for t in tracks_ {
+    item = Item {
+      track = t,
+      match = "new",
+      key = "",
+      picked = true,
+      state = "",
+      done = 0.0,
+      file = "",
+    }
+    title = bare(t.title)
+    a = ""
+    if lower(t.artist) != "unknown artist" {
+      set a = bare(t.artist)
+    }
+    for name in [title, trim("{a} {title}")] {
+      for n in (by_name[name] else [] of whole) {
+        if item.match != "have" and (t.seconds == 0 or abs(songs[n].seconds - to_real(t.seconds)) <= 3.0) {
+          other = plain_artist[n]
+          if a == "" or other == "" or a == other or bare(songs[n].title) == trim("{a} {title}") or title == trim("{other} {bare(songs[n].title)}") {
+            set item.match = "maybe"
+            set item.key = songs[n].key
+            set item.picked = false
+            if t.size > 0 {
+              if files.size(music.file(songs[n].id)) == t.size {
+                set item.match = "have"
+              }
+            }
+          }
+        }
+      }
+    }
+    // The same link brought it here before.
+    if t.address != "" {
+      n = by_file[from[t.address] else ""] else -1
+      if n >= 0 {
+        set item.match = "have"
+        set item.key = songs[n].key
+        set item.picked = false
+      }
+    }
+    add item to items
+  }
+  return items
+}

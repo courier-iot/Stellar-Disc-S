@@ -7,6 +7,10 @@ shape Song {
   title: text
   artist: text
   album: text
+  // The same as the file says it, before you changed it.
+  own_title: text
+  own_artist: text
+  own_album: text
   seconds: real
   added: whole
   track: whole
@@ -15,6 +19,13 @@ shape Song {
   all: text
   art: text
   seed: whole
+}
+
+// What you changed about a song; "" for what is as in the file.
+shape Edit {
+  title: text
+  artist: text
+  album: text
 }
 
 shape Group {
@@ -82,7 +93,7 @@ fn on_phone() -> truth {
 }
 
 // Everything shorter than five seconds isn't a song.
-fn all_songs(hidden: list of text) -> list of Song {
+fn all_songs(hidden: list of text, edits: table of text to Edit) -> list of Song {
   found = [] of Song
   phone_ = on_phone()
   for id in music.songs() {
@@ -120,16 +131,24 @@ fn all_songs(hidden: list of text) -> list of Song {
     if phone_ {
       set key = "{id}"
     }
-    art = "{album}\n{folder}"
-    if album == "Unknown album" {
-      set art = key
+    own_title = title
+    own_artist = artist
+    own_album = album
+    if has(edits, key) {
+      set title = known(edits[key].title, title)
+      set artist = known(edits[key].artist, artist)
+      set album = known(edits[key].album, album)
     }
+    art = art_named(album, folder, key)
     add Song {
       id = id,
       key = key,
       title = title,
       artist = artist,
       album = album,
+      own_title = own_title,
+      own_artist = own_artist,
+      own_album = own_album,
       seconds = seconds,
       added = music.added(id),
       track = music.track(id),
@@ -140,6 +159,23 @@ fn all_songs(hidden: list of text) -> list of Song {
     } to found
   }
   return found
+}
+
+// Songs of an album share their cover.
+fn art_named(album: text, folder: text, key: text) -> text {
+  if album == "Unknown album" {
+    return key
+  }
+  return "{album}\n{folder}"
+}
+
+// The same for a song that will be changed.
+fn art_of(s: Song, edits: table of text to Edit) -> text {
+  album = s.own_album
+  if has(edits, s.key) {
+    set album = known(edits[s.key].album, album)
+  }
+  return art_named(album, s.folder, s.key)
 }
 
 fn no_number(words: text) -> text {
@@ -600,4 +636,31 @@ fn tracks(n: whole) -> text {
     return "1 track"
   }
   return "{n} tracks"
+}
+
+// ---- files ----
+
+fn read_list(name: text) -> list of text {
+  return read list of text from files.read(name) else [] of text
+}
+
+fn keep(name: text, words: text) {
+  // Saved next to the old one first, so that a dying battery can't take both.
+  files.save("{name}.new", words) else {
+    return
+  }
+  files.move("{name}.new", name) else { }
+}
+
+fn file_of(s: Song) -> text {
+  bits = split(replace(music.file(s.id), "\\", "/"), "/")
+  return bits[length(bits) - 1]
+}
+
+// Where the lyrics of a song are kept.
+fn lyrics_file(key: text) -> text {
+  if is_whole(key) {
+    return "lyrics/{key}.lrc"
+  }
+  return "lyrics/{part(vault.hash(key), 0, 20)}.lrc"
 }

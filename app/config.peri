@@ -353,7 +353,7 @@ fn tips_() -> list of list of text {
     [
       "LIBRARY",
       "Hold a song",
-      "Queue, playlist, share, delete",
+      "Queue, playlist, edit info, delete",
       "Drag the letters",
       "Jump to a letter",
       "♥ in Now Playing",

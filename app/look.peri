@@ -31,6 +31,18 @@ shape Visuals {
   modern: truth
 }
 
+fn plain_visuals() -> Visuals {
+  return Visuals {
+    theme = 0,
+    charcoal = false,
+    ink = 0,
+    black = false,
+    moving = true,
+    scene = "synthwave",
+    modern = true,
+  }
+}
+
 fn hex(code_: whole) -> whole {
   return canvas.color(code_ / 65536, code_ / 256 mod 256, code_ mod 256)
 }

@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.7.0
+
+### Added
+- *Edit info & cover* in a song's menu: title, artist, album, and a cover from any picture. The file stays as it is,
+  but the notification shows yours too
+- Backups: playlists, favourites, plays, lyrics, changed info, stations, settings and your own backdrop in one file.
+  Those of the first Stellar Disc can be restored too, and the other way around
+- Import of `.m3u` playlists
+- Listening stats: plays, hours, when you listen, and your top songs and artists
+
+### Removed
+- Nothing
+
+### Changed
+- Longer messages are shown in full
+- Needs Perigree v0.33.0
+
 ## v0.6.0
 
 ### Added
